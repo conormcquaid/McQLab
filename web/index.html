@@ -9,36 +9,56 @@
 <body>
 <header>
   <h1>Mc<span>Q</span>Lab</h1>
+  <button id="btn-settings" title="Settings"><img src="assets/gear.svg" alt=""></button>
   <span id="conn-dot" title="WebSocket status"></span>
 </header>
 
-<div class="layout">
-  <aside>
-    <h2>Projects</h2>
-    <div id="project-list"></div>
-    <div class="sidebar-actions">
-      <button class="btn small" id="btn-refresh-list">Refresh</button>
-      <button class="btn small primary" id="btn-new-project">+ New</button>
-    </div>
-  </aside>
-
-  <main>
-    <div id="toolbar">
-      <input id="project-name-input" type="text" placeholder="Project name" value="Untitled">
-      <button class="btn primary" id="btn-save">Save</button>
-      <button class="btn" id="btn-stop-all">Stop All</button>
-      <div id="bt-latency-wrap">
-        <label for="bt-latency">BT latency</label>
-        <input id="bt-latency" type="range" min="0" max="500" step="10" value="150">
-        <span id="bt-latency-val">150 ms</span>
-      </div>
-    </div>
-
-    <div id="bags-container"></div>
-
-    <button class="btn" id="btn-add-bag" style="align-self:flex-start">+ Add Bag</button>
-  </main>
+<div id="settings-panel">
+  <div id="settings-header">
+    <span>Settings</span>
+    <button id="btn-settings-close">&#10005;</button>
+  </div>
+  <div id="settings-body">
+    <section class="settings-section">
+      <h3>WiFi Network to Join</h3>
+      <label>SSID</label>
+      <input id="set-ap-ssid" type="text" placeholder="venue-wifi">
+      <label>Password</label>
+      <input id="set-ap-pass" type="text" placeholder="password">
+      <p class="settings-note">The network the Pi will connect to. Takes effect on reboot.</p>
+    </section>
+    <section class="settings-section">
+      <h3>Pixelblaze Controllers</h3>
+      <div id="set-pb-list"></div>
+      <button class="btn small" id="btn-add-pb">+ Add</button>
+    </section>
+    <section class="settings-section">
+      <h3>Chromatik Servers</h3>
+      <div id="set-chr-list"></div>
+      <button class="btn small" id="btn-add-chr">+ Add</button>
+    </section>
+    <button class="btn primary" id="btn-save-settings">Save Settings</button>
+  </div>
 </div>
+<div id="settings-overlay"></div>
+
+<div id="project-bar">
+  <select id="project-select" title="Load a saved project"></select>
+  <input id="project-name-input" type="text" placeholder="Project name" value="Untitled">
+  <button class="btn small primary" id="btn-save">Save</button>
+  <button class="btn small" id="btn-new-project">New</button>
+  <button class="btn small danger" id="btn-stop-all">Stop All</button>
+  <div id="bt-latency-wrap">
+    <label for="bt-latency">BT</label>
+    <input id="bt-latency" type="range" min="0" max="500" step="10" value="150">
+    <span id="bt-latency-val">150ms</span>
+  </div>
+</div>
+
+<main>
+  <div id="bags-container"></div>
+  <button class="btn" id="btn-add-bag">+ Add Bag</button>
+</main>
 
 <div id="toast"></div>
 

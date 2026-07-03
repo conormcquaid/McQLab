@@ -115,7 +115,8 @@ int audio_init(void) {
     s_device_config.playback.channels  = 2;   /* A2DP is stereo */
     s_device_config.sampleRate         = SAMPLE_RATE;
     s_device_config.dataCallback       = audio_callback;
-    s_device_config.periodSizeInFrames = 256;
+    s_device_config.periodSizeInFrames = 2048;  /* 42ms — reduces PulseAudio wakeups ~8x vs 256 */
+    s_device_config.periods            = 4;     /* buffer 4 periods ahead for BT latency headroom */
 
     if (ma_device_init(&s_context, &s_device_config, &s_device) != MA_SUCCESS) {
         fprintf(stderr, "[audio] failed to open audio device\n");

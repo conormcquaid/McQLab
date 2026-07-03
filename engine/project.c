@@ -97,6 +97,7 @@ static void parse_bag(const cJSON *j, Bag *b) {
         if      (strcmp(ttype, "osc")   == 0) b->trigger_type = TRIGGER_OSC;
         else if (strcmp(ttype, "gpio")  == 0) b->trigger_type = TRIGGER_GPIO;
         else if (strcmp(ttype, "timer") == 0) b->trigger_type = TRIGGER_TIMER;
+        else if (strcmp(ttype, "none")  == 0) b->trigger_type = TRIGGER_NONE;
         else                                  b->trigger_type = TRIGGER_UI;
 
         if ((v = cJSON_GetObjectItemCaseSensitive(trig, "osc_endpoint")) && cJSON_IsString(v))
@@ -163,6 +164,7 @@ static const char *trigger_type_str(TriggerType t) {
         case TRIGGER_OSC:   return "osc";
         case TRIGGER_GPIO:  return "gpio";
         case TRIGGER_TIMER: return "timer";
+        case TRIGGER_NONE:  return "none";
         default:            return "ui_now";
     }
 }

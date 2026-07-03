@@ -1,6 +1,8 @@
 #include "webserver.h"
 #include "engine.h"
 #include "project.h"
+#include "settings.h"
+#include "http_client.h"
 #include "timers.h"
 #include "../deps/mongoose.h"
 #include "../deps/cJSON.h"
@@ -13,6 +15,7 @@ static struct mg_mgr s_mgr;
 static char s_projects_dir[512];
 static char s_audio_root[512];
 static char s_web_root[512];
+static char s_settings_path[640];
 static pthread_mutex_t s_mg_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 /* Build a JSON representation of the armed project (for status broadcast) */
@@ -28,7 +31,7 @@ static char *project_to_json(const Project *p) {
         cJSON *bj = cJSON_CreateObject();
         cJSON_AddStringToObject(bj, "id", b->id);
         cJSON_AddStringToObject(bj, "name", b->name);
-        const char *ttypes[] = {"osc","gpio","timer","ui_now"};
+        const char *ttypes[] = {"osc","gpio","timer","ui_now","none"};
         cJSON_AddStringToObject(bj, "trigger_type", ttypes[b->trigger_type]);
         cJSON_AddStringToObject(bj, "osc_endpoint", b->osc_endpoint);
         cJSON_AddNumberToObject(bj, "gpio_pin", b->gpio_pin);
@@ -148,7 +151,8 @@ static void handle_ws_message(struct mg_connection *c, struct mg_ws_message *wm)
                     char path[768];
                     snprintf(path, sizeof(path), "%s/%s.json", s_projects_dir, name_j->valuestring);
                     project_save(p, path);
-                    project_free(p);
+                    engine_arm_project(p);  /* takes ownership */
+                    timers_reset();
                     mg_ws_send(c, "{\"ev\":\"saved\"}", 14, WEBSOCKET_OP_TEXT);
                 }
             }
@@ -158,9 +162,13 @@ static void handle_ws_message(struct mg_connection *c, struct mg_ws_message *wm)
     } else if (strcmp(op, "fire_now") == 0) {
         cJSON *bid = cJSON_GetObjectItemCaseSensitive(root, "bag_id");
         if (cJSON_IsString(bid)) {
-            RingCmd cmd = { .type = CMD_FIRE_BAG };
-            snprintf(cmd.bag_id, UUID_LEN, "%s", bid->valuestring);
-            ring_push(&g_engine.trigger_ring, &cmd);
+            if (!g_engine.project) {
+                mg_ws_send(c, "{\"ev\":\"error\",\"msg\":\"Save the project first to arm it\"}", 54, WEBSOCKET_OP_TEXT);
+            } else {
+                RingCmd cmd = { .type = CMD_FIRE_BAG };
+                snprintf(cmd.bag_id, UUID_LEN, "%s", bid->valuestring);
+                ring_push(&g_engine.trigger_ring, &cmd);
+            }
         }
 
     } else if (strcmp(op, "set_bt_latency") == 0) {
@@ -200,9 +208,87 @@ static void handle_ws_message(struct mg_connection *c, struct mg_ws_message *wm)
         cJSON_Delete(resp);
         mg_ws_send(c, s, strlen(s), WEBSOCKET_OP_TEXT);
         free(s);
+
+    } else if (strcmp(op, "get_settings") == 0) {
+        cJSON *resp = cJSON_CreateObject();
+        cJSON_AddStringToObject(resp, "ev", "settings");
+        cJSON *d = cJSON_AddObjectToObject(resp, "data");
+        cJSON_AddStringToObject(d, "client_ssid",       g_settings.client_ssid);
+        cJSON_AddStringToObject(d, "client_passphrase", g_settings.client_passphrase);
+        cJSON *pbs = cJSON_AddArrayToObject(d, "pixelblazes");
+        for (int i = 0; i < g_settings.pixelblaze_count; i++)
+            cJSON_AddItemToArray(pbs, cJSON_CreateString(g_settings.pixelblazes[i]));
+        cJSON *chrs = cJSON_AddArrayToObject(d, "chromatiks");
+        for (int i = 0; i < g_settings.chromatik_count; i++)
+            cJSON_AddItemToArray(chrs, cJSON_CreateString(g_settings.chromatiks[i]));
+        char *s = cJSON_PrintUnformatted(resp);
+        cJSON_Delete(resp);
+        mg_ws_send(c, s, strlen(s), WEBSOCKET_OP_TEXT);
+        free(s);
+
+    } else if (strcmp(op, "save_settings") == 0) {
+        cJSON *d = cJSON_GetObjectItemCaseSensitive(root, "data");
+        if (d) {
+            cJSON *j;
+            if ((j = cJSON_GetObjectItem(d, "client_ssid")) && cJSON_IsString(j))
+                snprintf(g_settings.client_ssid, sizeof(g_settings.client_ssid), "%s", j->valuestring);
+            if ((j = cJSON_GetObjectItem(d, "client_passphrase")) && cJSON_IsString(j))
+                snprintf(g_settings.client_passphrase, sizeof(g_settings.client_passphrase), "%s", j->valuestring);
+
+            cJSON *arr;
+            if ((arr = cJSON_GetObjectItem(d, "pixelblazes")) && cJSON_IsArray(arr)) {
+                g_settings.pixelblaze_count = 0;
+                cJSON *item;
+                cJSON_ArrayForEach(item, arr) {
+                    if (cJSON_IsString(item) && g_settings.pixelblaze_count < SETTINGS_MAX_DEVICES)
+                        snprintf(g_settings.pixelblazes[g_settings.pixelblaze_count++],
+                                 64, "%s", item->valuestring);
+                }
+            }
+            if ((arr = cJSON_GetObjectItem(d, "chromatiks")) && cJSON_IsArray(arr)) {
+                g_settings.chromatik_count = 0;
+                cJSON *item;
+                cJSON_ArrayForEach(item, arr) {
+                    if (cJSON_IsString(item) && g_settings.chromatik_count < SETTINGS_MAX_DEVICES)
+                        snprintf(g_settings.chromatiks[g_settings.chromatik_count++],
+                                 64, "%s", item->valuestring);
+                }
+            }
+            settings_save(s_settings_path);
+            system("sudo /opt/mcqlab/apply-ap.sh 2>/dev/null &");
+        }
+        mg_ws_send(c, "{\"ev\":\"settings_saved\"}", 23, WEBSOCKET_OP_TEXT);
+
+    } else if (strcmp(op, "pb_list_patterns") == 0) {
+        cJSON *ip_j = cJSON_GetObjectItemCaseSensitive(root, "ip");
+        if (cJSON_IsString(ip_j)) {
+            char body[8192];
+            int n = http_get(ip_j->valuestring, 80, "/patterns", body, sizeof(body));
+            cJSON *resp = cJSON_CreateObject();
+            cJSON_AddStringToObject(resp, "ev", "pb_patterns");
+            cJSON_AddStringToObject(resp, "ip", ip_j->valuestring);
+            if (n > 0) {
+                cJSON *parsed = cJSON_Parse(body);
+                cJSON_AddItemToObject(resp, "patterns", parsed ? parsed : cJSON_CreateArray());
+            } else {
+                cJSON_AddItemToObject(resp, "patterns", cJSON_CreateArray());
+            }
+            char *s = cJSON_PrintUnformatted(resp);
+            cJSON_Delete(resp);
+            mg_ws_send(c, s, strlen(s), WEBSOCKET_OP_TEXT);
+            free(s);
+        }
     }
 
     cJSON_Delete(root);
+}
+
+static bool host_is_known(struct mg_str *h) {
+    if (!h || h->len == 0) return true;
+    return (h->len >= 11 && memcmp(h->buf, "192.168.4.1",  11) == 0) ||
+           (h->len >= 11 && memcmp(h->buf, "192.168.7.2",  11) == 0) ||
+           (h->len >=  9 && memcmp(h->buf, "localhost",     9) == 0) ||
+           (h->len >= 12 && memcmp(h->buf, "mcqlab.local", 12) == 0);
 }
 
 static void event_handler(struct mg_connection *c, int ev, void *ev_data) {
@@ -211,6 +297,14 @@ static void event_handler(struct mg_connection *c, int ev, void *ev_data) {
         if (mg_match(hm->uri, mg_str("/ws"), NULL)) {
             mg_ws_upgrade(c, hm, NULL);
         } else {
+            /* Captive portal: devices connecting via AP hit unknown hostnames
+               (captive.apple.com, connectivitycheck.gstatic.com, etc.) —
+               redirect them to the app so the OS portal dialog opens. */
+            struct mg_str *host = mg_http_get_header(hm, "Host");
+            if (!host_is_known(host)) {
+                mg_http_reply(c, 302, "Location: http://192.168.4.1/\r\n", "");
+                return;
+            }
             struct mg_http_serve_opts opts = { .root_dir = s_web_root };
             mg_http_serve_dir(c, hm, &opts);
         }
@@ -221,9 +315,10 @@ static void event_handler(struct mg_connection *c, int ev, void *ev_data) {
 
 int webserver_start(const char *addr, const char *projects_dir,
                     const char *audio_root, const char *web_root) {
-    snprintf(s_projects_dir, sizeof(s_projects_dir), "%s", projects_dir);
-    snprintf(s_audio_root,   sizeof(s_audio_root),   "%s", audio_root);
-    snprintf(s_web_root,     sizeof(s_web_root),      "%s", web_root);
+    snprintf(s_projects_dir,  sizeof(s_projects_dir),  "%s", projects_dir);
+    snprintf(s_audio_root,    sizeof(s_audio_root),    "%s", audio_root);
+    snprintf(s_web_root,      sizeof(s_web_root),      "%s", web_root);
+    snprintf(s_settings_path, sizeof(s_settings_path), "%s/settings.json", projects_dir);
 
     mg_mgr_init(&s_mgr);
     if (!mg_http_listen(&s_mgr, addr, event_handler, NULL)) {

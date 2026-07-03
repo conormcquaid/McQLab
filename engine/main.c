@@ -13,6 +13,7 @@
 #include "timers.h"
 #include "webserver.h"
 #include "project.h"
+#include "settings.h"
 
 static volatile int g_running = 1;
 
@@ -55,6 +56,10 @@ int main(int argc, char **argv) {
 
     ensure_dir(projects_dir);
     ensure_dir(audio_root);
+
+    char settings_path[640];
+    snprintf(settings_path, sizeof(settings_path), "%s/settings.json", projects_dir);
+    settings_load(settings_path);
 
     signal(SIGINT,  on_signal);
     signal(SIGTERM, on_signal);

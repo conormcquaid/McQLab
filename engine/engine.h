@@ -6,7 +6,7 @@
 #include "ring.h"
 
 #define MAX_ACTIVE_CUES 256
-#define SAMPLE_RATE     48000
+#define SAMPLE_RATE     44100
 
 typedef enum {
     CUE_AUDIO     = 0,

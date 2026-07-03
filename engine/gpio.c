@@ -4,14 +4,17 @@
 #include <stdio.h>
 #include <string.h>
 #include <pthread.h>
+#include <time.h>
 #include <unistd.h>
 #include <gpiod.h>
 
-#define MAX_PINS 16
+#define MAX_PINS     16
+#define DEBOUNCE_US  5000   /* 5 ms — mechanical switch debounce */
 
 typedef struct {
     unsigned int pin;
     char         bag_id[UUID_LEN];
+    int64_t      last_fire_us; /* software debounce timestamp (v1 only) */
 } PinBag;
 
 static pthread_t    s_thread;
@@ -56,6 +59,7 @@ static void rebuild_request(void) {
     gpiod_line_settings_set_direction(settings, GPIOD_LINE_DIRECTION_INPUT);
     gpiod_line_settings_set_edge_detection(settings, GPIOD_LINE_EDGE_FALLING);
     gpiod_line_settings_set_bias(settings, GPIOD_LINE_BIAS_PULL_UP);
+    gpiod_line_settings_set_debounce_period_us(settings, DEBOUNCE_US);
 
     struct gpiod_line_config *lc = gpiod_line_config_new();
     if (!lc) { gpiod_line_settings_free(settings); return; }
@@ -154,12 +158,18 @@ static void rebuild_pin_list(void) {
         if (b->trigger_type != TRIGGER_GPIO) continue;
         struct gpiod_line *line = gpiod_chip_get_line(s_chip, (unsigned)b->gpio_pin);
         if (!line) continue;
-        if (gpiod_line_request_falling_edge_events(line, "mcqlab") < 0) {
+        struct gpiod_line_request_config cfg = {
+            .consumer     = "mcqlab",
+            .request_type = GPIOD_LINE_REQUEST_EVENT_FALLING_EDGE,
+            .flags        = GPIOD_LINE_REQUEST_FLAG_BIAS_PULL_UP,
+        };
+        if (gpiod_line_request(line, &cfg, 0) < 0) {
             gpiod_line_release(line);
             continue;
         }
-        s_lines[s_pin_count]    = line;
-        s_pins[s_pin_count].pin = (unsigned)b->gpio_pin;
+        s_lines[s_pin_count]              = line;
+        s_pins[s_pin_count].pin           = (unsigned)b->gpio_pin;
+        s_pins[s_pin_count].last_fire_us  = 0;
         memcpy(s_pins[s_pin_count].bag_id, b->id, UUID_LEN);
         s_pin_count++;
     }
@@ -174,6 +184,11 @@ static void *gpio_loop(void *arg) {
             if (gpiod_line_event_wait(s_lines[i], &ts) == 1) {
                 struct gpiod_line_event le;
                 gpiod_line_event_read(s_lines[i], &le);
+                struct timespec now;
+                clock_gettime(CLOCK_MONOTONIC, &now);
+                int64_t now_us = (int64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
+                if (now_us - s_pins[i].last_fire_us < DEBOUNCE_US) continue;
+                s_pins[i].last_fire_us = now_us;
                 RingCmd cmd = { .type = CMD_FIRE_BAG };
                 memcpy(cmd.bag_id, s_pins[i].bag_id, UUID_LEN);
                 ring_push(&g_engine.trigger_ring, &cmd);

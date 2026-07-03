@@ -14,6 +14,8 @@ void engine_init(void) {
     atomic_store(&g_engine.bt_latency_samples, 150 * SAMPLE_RATE / 1000);
     ring_init(&g_engine.trigger_ring);
     ring_init(&g_engine.notify_ring);
+    for (int i = 0; i < MAX_ACTIVE_CUES; i++)
+        atomic_store(&g_engine.cues[i].is_finished, true);
 }
 
 void engine_arm_project(Project *p) {

@@ -12,6 +12,7 @@ typedef enum {
     TRIGGER_GPIO  = 1,
     TRIGGER_TIMER = 2,
     TRIGGER_UI    = 3,
+    TRIGGER_NONE  = 4,
 } TriggerType;
 
 typedef enum {

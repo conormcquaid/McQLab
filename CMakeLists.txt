@@ -44,13 +44,15 @@ set(SRCS
     engine/timers.c
     engine/webserver.c
     engine/project.c
+    engine/settings.c
+    engine/http_client.c
     deps/mongoose.c
     deps/cJSON.c
 )
 
 add_executable(mcqlab ${SRCS})
 target_include_directories(mcqlab PRIVATE deps engine)
-target_link_libraries(mcqlab pthread m dl asound gpiod)
+target_link_libraries(mcqlab pthread m dl asound gpiod atomic)
 
 # Install
 install(TARGETS mcqlab DESTINATION /opt/mcqlab/bin)

@@ -6,6 +6,9 @@ let project = { name: 'Untitled', bt_latency_ms: 150, bags: [] };
 let audioFiles = [];
 let projectFiles = [];
 let activeProjectFile = null;
+let settings = { client_ssid: '', client_passphrase: '', pixelblazes: [], chromatiks: [] };
+let pbPatternCache = {}; /* ip → [{id,name}] */
+let openBagIds = new Set();
 
 /* ---- WebSocket ---- */
 function connect() {
@@ -16,6 +19,7 @@ function connect() {
     send({ op: 'list_projects' });
     send({ op: 'list_audio' });
     send({ op: 'get_project' });
+    send({ op: 'get_settings' });
   };
   ws.onclose = () => { setConn(false); setTimeout(connect, 2000); };
   ws.onerror = () => { ws.close(); };
@@ -40,7 +44,7 @@ function handleMsg(msg) {
   switch (msg.ev) {
     case 'project_list':
       projectFiles = msg.files || [];
-      renderProjectList();
+      renderProjectSelect();
       break;
     case 'audio_list':
       audioFiles = msg.files || [];
@@ -54,7 +58,7 @@ function handleMsg(msg) {
       }
       break;
     case 'saved':
-      toast('Project saved', 'ok');
+      toast('Saved', 'ok');
       send({ op: 'list_projects' });
       break;
     case 'trick_fired': {
@@ -62,6 +66,20 @@ function handleMsg(msg) {
       if (el) { el.classList.add('trick-fired'); setTimeout(() => el.classList.remove('trick-fired'), 600); }
       break;
     }
+    case 'settings':
+      if (msg.data) { settings = msg.data; renderSettings(); }
+      break;
+    case 'settings_saved':
+      toast('Settings saved', 'ok');
+      break;
+    case 'pb_patterns':
+      if (msg.ip && msg.patterns) {
+        pbPatternCache[msg.ip] = msg.patterns;
+        document.querySelectorAll(`.pb-pattern-sel[data-ip="${msg.ip}"]`).forEach(sel => {
+          populatePbPatterns(sel, msg.ip);
+        });
+      }
+      break;
     case 'error':
       toast(msg.msg || 'Error', 'err');
       break;
@@ -76,18 +94,19 @@ function uuid() {
   });
 }
 
-/* ---- Project list sidebar ---- */
-function renderProjectList() {
-  const el = document.getElementById('project-list');
-  el.innerHTML = '';
+/* ---- Project select (top bar) ---- */
+function renderProjectSelect() {
+  const sel = document.getElementById('project-select');
+  const prev = sel.value;
+  sel.innerHTML = '<option value="">— load project —</option>';
   projectFiles.forEach(f => {
-    const d = document.createElement('div');
-    d.className = 'project-item' + (f === activeProjectFile ? ' active' : '');
-    d.textContent = f.replace(/\.json$/, '');
-    d.title = f;
-    d.onclick = () => { activeProjectFile = f; send({ op: 'load', name: f }); renderProjectList(); };
-    el.appendChild(d);
+    const o = document.createElement('option');
+    o.value = f;
+    o.textContent = f.replace(/\.json$/, '');
+    if (f === activeProjectFile) o.selected = true;
+    sel.appendChild(o);
   });
+  if (!activeProjectFile && prev) sel.value = prev;
 }
 
 /* ---- Sync project state → UI ---- */
@@ -95,7 +114,8 @@ function syncUI() {
   document.getElementById('project-name-input').value = project.name || '';
   const latency = project.bt_latency_ms ?? 150;
   document.getElementById('bt-latency').value = latency;
-  document.getElementById('bt-latency-val').textContent = `${latency} ms`;
+  document.getElementById('bt-latency-val').textContent = `${latency}ms`;
+  openBagIds = new Set((project.bags || []).map(b => b.id));
   renderBags();
 }
 
@@ -103,7 +123,6 @@ function syncUI() {
 function collectProject() {
   project.name = document.getElementById('project-name-input').value.trim() || 'Untitled';
   project.bt_latency_ms = parseInt(document.getElementById('bt-latency').value, 10);
-  /* Bags are kept in sync via event handlers */
   return project;
 }
 
@@ -119,19 +138,27 @@ function renderBags() {
 /* ---- Bag card ---- */
 function buildBagCard(bag, bi) {
   const card = document.createElement('div');
-  card.className = 'bag-card open';
+  card.className = 'bag-card' + (openBagIds.has(bag.id) ? ' open' : '');
   card.dataset.bagId = bag.id;
 
-  /* Header */
+  /* Header: chevron + icon + name + NOW + delete */
   const header = document.createElement('div');
   header.className = 'bag-header';
   header.innerHTML = `
     <span class="bag-chevron">&#9658;</span>
+    <img src="assets/bag.svg" class="icon" alt="">
     <input class="bag-name-input" type="text" value="${escHtml(bag.name)}" placeholder="Bag name">
-    <button class="now-btn">Now</button>
+    <button class="now-btn" title="Fire bag now">NOW</button>
     <button class="bag-del-btn" title="Delete bag">&#10005;</button>
   `;
-  header.querySelector('.bag-chevron').addEventListener('click', () => card.classList.toggle('open'));
+  header.addEventListener('click', e => {
+    if (e.target.classList.contains('bag-name-input')) return;
+    if (e.target.classList.contains('bag-del-btn')) return;
+    if (e.target.classList.contains('now-btn')) return;
+    card.classList.toggle('open');
+    if (card.classList.contains('open')) openBagIds.add(bag.id);
+    else openBagIds.delete(bag.id);
+  });
   header.querySelector('.bag-name-input').addEventListener('input', e => { bag.name = e.target.value; });
   header.querySelector('.now-btn').addEventListener('click', e => {
     e.stopPropagation();
@@ -140,10 +167,11 @@ function buildBagCard(bag, bi) {
   header.querySelector('.bag-del-btn').addEventListener('click', e => {
     e.stopPropagation();
     project.bags.splice(bi, 1);
+    openBagIds.delete(bag.id);
     renderBags();
   });
 
-  /* Body */
+  /* Collapsible body (trigger + tricks) */
   const body = document.createElement('div');
   body.className = 'bag-body';
   body.appendChild(buildTriggerRow(bag));
@@ -159,18 +187,17 @@ function buildTriggerRow(bag) {
   const row = document.createElement('div');
   row.className = 'trigger-row';
 
-  const types = ['ui_now', 'osc', 'gpio', 'timer'];
-  const labels = ['UI Now button only', 'Incoming OSC', 'GPIO pin (switch)', 'Elapsed timer'];
+  const types  = ['osc', 'gpio', 'timer', 'none'];
+  const labels = ['Incoming OSC', 'GPIO pin (switch)', 'Elapsed timer', 'Manual only'];
 
-  let sel = `<label>Trigger</label><select class="trigger-type-sel">`;
+  let sel = `<label>Auto-trigger</label><select class="trigger-type-sel">`;
   types.forEach((t, i) => {
-    sel += `<option value="${t}"${bag.trigger_type === t ? ' selected' : ''}>${labels[i]}</option>`;
+    const cur = bag.trigger_type === t || (!bag.trigger_type && t === 'osc');
+    sel += `<option value="${t}"${cur ? ' selected' : ''}>${labels[i]}</option>`;
   });
   sel += '</select>';
-
   row.innerHTML = sel;
 
-  /* Extra fields */
   const extraOsc = document.createElement('div');
   extraOsc.className = 'trigger-extra' + (bag.trigger_type === 'osc' ? ' visible' : '');
   extraOsc.innerHTML = `<label>OSC endpoint</label>
@@ -190,11 +217,10 @@ function buildTriggerRow(bag) {
   row.appendChild(extraGpio);
   row.appendChild(extraTimer);
 
-  /* Events */
   row.querySelector('.trigger-type-sel').addEventListener('change', e => {
     bag.trigger_type = e.target.value;
-    extraOsc.classList.toggle('visible', bag.trigger_type === 'osc');
-    extraGpio.classList.toggle('visible', bag.trigger_type === 'gpio');
+    extraOsc.classList.toggle('visible',   bag.trigger_type === 'osc');
+    extraGpio.classList.toggle('visible',  bag.trigger_type === 'gpio');
     extraTimer.classList.toggle('visible', bag.trigger_type === 'timer');
   });
   extraOsc.querySelector('.trig-osc-ep').addEventListener('input', e => { bag.osc_endpoint = e.target.value; });
@@ -226,8 +252,7 @@ function buildTricksSection(bag) {
     const trick = { id: uuid(), type: 'play_audio', t: 0, file: '', start_ts: 0 };
     bag.tricks = bag.tricks || [];
     bag.tricks.push(trick);
-    const row = buildTrickRow(trick, bag);
-    list.appendChild(row);
+    list.appendChild(buildTrickRow(trick, bag));
   });
   wrap.appendChild(addBtn);
 
@@ -240,7 +265,12 @@ function buildTrickRow(trick, bag) {
   row.className = 'trick-row';
   row.dataset.trickId = trick.id;
 
-  /* Type selector */
+  const iconImg = document.createElement('img');
+  iconImg.src = 'assets/trick.svg';
+  iconImg.className = 'icon';
+  iconImg.alt = '';
+  row.appendChild(iconImg);
+
   const typeDiv = document.createElement('div');
   const types = ['play_audio', 'send_osc', 'send_pixelblaze'];
   const typeLabels = ['Play Audio', 'Send OSC', 'Pixelblaze WS'];
@@ -250,18 +280,15 @@ function buildTrickRow(trick, bag) {
   typeDiv.innerHTML = tSel;
   row.appendChild(typeDiv);
 
-  /* Delay t */
   const tWrap = document.createElement('div');
   tWrap.className = 'trick-t-wrap';
   tWrap.innerHTML = `<span>t=</span><input type="number" class="trick-t-in" value="${trick.t ?? 0}" min="0" step="0.1" title="Delay in seconds">s`;
   row.appendChild(tWrap);
 
-  /* Fields container */
   const fields = document.createElement('div');
   fields.className = 'trick-fields';
   row.appendChild(fields);
 
-  /* Delete */
   const del = document.createElement('button');
   del.className = 'trick-del';
   del.title = 'Remove trick';
@@ -283,17 +310,21 @@ function buildTrickRow(trick, bag) {
       const startIn = document.createElement('input');
       startIn.type = 'number'; startIn.min = '0'; startIn.step = '0.1';
       startIn.value = trick.audio_start_ts ?? 0;
-      startIn.placeholder = 'Start (s)'; startIn.title = 'Start timestamp (s)'; startIn.style.width = '80px';
+      startIn.title = 'Start timestamp (s)'; startIn.style.width = '80px';
       startIn.addEventListener('input', e => { trick.audio_start_ts = parseFloat(e.target.value); });
+      const startLbl = document.createElement('label');
+      startLbl.textContent = 'Start at:';
+      startLbl.style.cssText = 'font-size:11px;color:var(--muted);white-space:nowrap';
       fields.appendChild(sel);
+      fields.appendChild(startLbl);
       fields.appendChild(startIn);
 
     } else if (trick.type === 'send_osc') {
-      const ipIn  = inp('text', trick.osc_ip || '', 'IP', '120px');
-      const portIn = inp('number', trick.osc_port || 8000, 'Port', '64px');
+      const ipIn   = inp('text',   trick.osc_ip || '',      'IP',        '120px');
+      const portIn = inp('number', trick.osc_port || 8000,  'Port',       '64px');
       portIn.min = '1'; portIn.max = '65535';
-      const epIn  = inp('text', trick.osc_endpoint || '', '/endpoint', '140px');
-      const vtSel = document.createElement('select');
+      const epIn   = inp('text',   trick.osc_endpoint || '', '/endpoint', '140px');
+      const vtSel  = document.createElement('select');
       ['float32','int32'].forEach(v => {
         const o = document.createElement('option');
         o.value = v; o.textContent = v;
@@ -301,20 +332,50 @@ function buildTrickRow(trick, bag) {
         vtSel.appendChild(o);
       });
       const valIn = inp('number', trick.value ?? 0, 'Value', '72px');
-      valIn.step = 'any';
-      ipIn.addEventListener('input',  e => { trick.osc_ip = e.target.value; });
+      valIn.step = trick.osc_value_type === 'int32' ? '1' : 'any';
+      ipIn.addEventListener('input',   e => { trick.osc_ip = e.target.value; });
       portIn.addEventListener('input', e => { trick.osc_port = parseInt(e.target.value, 10); });
-      epIn.addEventListener('input',  e => { trick.osc_endpoint = e.target.value; });
-      vtSel.addEventListener('change',e => { trick.osc_value_type = e.target.value; });
-      valIn.addEventListener('input', e => { trick.value = parseFloat(e.target.value); });
+      epIn.addEventListener('input',   e => { trick.osc_endpoint = e.target.value; });
+      vtSel.addEventListener('change', e => {
+        trick.osc_value_type = e.target.value;
+        valIn.step = e.target.value === 'int32' ? '1' : 'any';
+        if (e.target.value === 'int32') { trick.value = Math.round(trick.value || 0); valIn.value = trick.value; }
+      });
+      valIn.addEventListener('input',  e => {
+        trick.value = trick.osc_value_type === 'int32' ? parseInt(e.target.value, 10) : parseFloat(e.target.value);
+      });
       [ipIn, portIn, epIn, vtSel, valIn].forEach(el => fields.appendChild(el));
 
     } else if (trick.type === 'send_pixelblaze') {
-      const ipIn  = inp('text', trick.pb_ip || '', 'Pixelblaze IP', '140px');
-      const cmdIn = inp('text', trick.pb_command || '', 'JSON command', '220px');
+      const ipIn  = inp('text', trick.pb_ip || '',      'Pixelblaze IP', '130px');
+      const cmdIn = inp('text', trick.pb_command || '', 'JSON command',  '200px');
       ipIn.addEventListener('input',  e => { trick.pb_ip = e.target.value; });
       cmdIn.addEventListener('input', e => { trick.pb_command = e.target.value; });
-      [ipIn, cmdIn].forEach(el => fields.appendChild(el));
+
+      const browseBtn = document.createElement('button');
+      browseBtn.className = 'btn small';
+      browseBtn.textContent = 'Browse';
+      browseBtn.addEventListener('click', () => {
+        const ip = ipIn.value.trim();
+        if (!ip) { toast('Enter Pixelblaze IP first', 'err'); return; }
+        send({ op: 'pb_list_patterns', ip });
+      });
+
+      const patSel = document.createElement('select');
+      patSel.className = 'pb-pattern-sel';
+      patSel.dataset.ip = trick.pb_ip || '';
+      patSel.style.display = 'none';
+      patSel.addEventListener('change', e => {
+        if (e.target.value) {
+          trick.pb_command = `{"activeProgramId":"${e.target.value}"}`;
+          cmdIn.value = trick.pb_command;
+        }
+      });
+      if (trick.pb_ip && pbPatternCache[trick.pb_ip]) populatePbPatterns(patSel, trick.pb_ip);
+
+      ipIn.addEventListener('input', e => { patSel.dataset.ip = e.target.value; });
+
+      [ipIn, browseBtn, patSel, cmdIn].forEach(el => fields.appendChild(el));
     }
   }
 
@@ -361,7 +422,19 @@ function escHtml(s) {
   return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 
-/* ---- Toolbar actions ---- */
+/* ---- Toolbar / project bar actions ---- */
+document.getElementById('project-select').addEventListener('change', e => {
+  const f = e.target.value;
+  if (!f) return;
+  activeProjectFile = f;
+  send({ op: 'load', name: f });
+  e.target.value = '';  /* reset so it can be re-selected */
+});
+
+document.getElementById('project-name-input').addEventListener('input', e => {
+  project.name = e.target.value;
+});
+
 document.getElementById('btn-save').addEventListener('click', () => {
   const p = collectProject();
   send({ op: 'save', project: p });
@@ -372,38 +445,101 @@ document.getElementById('btn-stop-all').addEventListener('click', () => {
   toast('Stopped all cues');
 });
 
-document.getElementById('btn-add-bag').addEventListener('click', () => {
-  const bag = {
-    id: uuid(), name: 'New Bag', trigger_type: 'ui_now',
-    osc_endpoint: '', gpio_pin: 17, timer_seconds: 5, tricks: []
-  };
-  project.bags = project.bags || [];
-  project.bags.push(bag);
-  const card = buildBagCard(bag, project.bags.length - 1);
-  document.getElementById('bags-container').appendChild(card);
-});
-
 document.getElementById('btn-new-project').addEventListener('click', () => {
   project = { name: 'Untitled', bt_latency_ms: 150, bags: [] };
   activeProjectFile = null;
   syncUI();
-  renderProjectList();
+  renderProjectSelect();
 });
 
-document.getElementById('btn-refresh-list').addEventListener('click', () => {
-  send({ op: 'list_projects' });
-  send({ op: 'list_audio' });
-});
-
-document.getElementById('project-name-input').addEventListener('input', e => {
-  project.name = e.target.value;
+document.getElementById('btn-add-bag').addEventListener('click', () => {
+  const bag = {
+    id: uuid(), name: 'New Bag', trigger_type: 'osc',
+    osc_endpoint: '', gpio_pin: 17, timer_seconds: 5, tricks: []
+  };
+  project.bags = project.bags || [];
+  project.bags.push(bag);
+  openBagIds.add(bag.id);
+  const card = buildBagCard(bag, project.bags.length - 1);
+  document.getElementById('bags-container').appendChild(card);
 });
 
 document.getElementById('bt-latency').addEventListener('input', e => {
   const v = parseInt(e.target.value, 10);
-  document.getElementById('bt-latency-val').textContent = `${v} ms`;
+  document.getElementById('bt-latency-val').textContent = `${v}ms`;
   project.bt_latency_ms = v;
   send({ op: 'set_bt_latency', ms: v });
+});
+
+/* ---- Pixelblaze pattern selector ---- */
+function populatePbPatterns(sel, ip) {
+  const patterns = pbPatternCache[ip] || [];
+  sel.innerHTML = '<option value="">— select pattern —</option>';
+  patterns.forEach(p => {
+    const o = document.createElement('option');
+    o.value = p.id; o.textContent = p.name;
+    sel.appendChild(o);
+  });
+  sel.style.display = patterns.length ? '' : 'none';
+}
+
+/* ---- Settings panel ---- */
+function renderSettings() {
+  document.getElementById('set-ap-ssid').value = settings.client_ssid || '';
+  document.getElementById('set-ap-pass').value = settings.client_passphrase || '';
+  renderIpList('set-pb-list', settings.pixelblazes || [], 'Pixelblaze IP');
+  renderIpList('set-chr-list', settings.chromatiks || [], 'host:port');
+}
+
+function renderIpList(containerId, items, placeholder) {
+  const container = document.getElementById(containerId);
+  container.innerHTML = '';
+  items.forEach((ip, i) => {
+    const row = document.createElement('div');
+    row.className = 'settings-ip-row';
+    const inp2 = document.createElement('input');
+    inp2.type = 'text'; inp2.value = ip; inp2.placeholder = placeholder;
+    inp2.addEventListener('input', e => { items[i] = e.target.value; });
+    const del = document.createElement('button');
+    del.className = 'settings-ip-del'; del.textContent = '✕';
+    del.addEventListener('click', () => { items.splice(i, 1); renderIpList(containerId, items, placeholder); });
+    row.appendChild(inp2); row.appendChild(del);
+    container.appendChild(row);
+  });
+}
+
+function collectSettings() {
+  settings.client_ssid = document.getElementById('set-ap-ssid').value.trim();
+  settings.client_passphrase = document.getElementById('set-ap-pass').value.trim();
+  return settings;
+}
+
+function openSettings()  {
+  document.getElementById('settings-panel').classList.add('open');
+  document.getElementById('settings-overlay').classList.add('open');
+}
+function closeSettings() {
+  document.getElementById('settings-panel').classList.remove('open');
+  document.getElementById('settings-overlay').classList.remove('open');
+}
+
+document.getElementById('btn-settings').addEventListener('click', openSettings);
+document.getElementById('btn-settings-close').addEventListener('click', closeSettings);
+document.getElementById('settings-overlay').addEventListener('click', closeSettings);
+
+document.getElementById('btn-add-pb').addEventListener('click', () => {
+  settings.pixelblazes = settings.pixelblazes || [];
+  settings.pixelblazes.push('');
+  renderIpList('set-pb-list', settings.pixelblazes, 'Pixelblaze IP');
+});
+document.getElementById('btn-add-chr').addEventListener('click', () => {
+  settings.chromatiks = settings.chromatiks || [];
+  settings.chromatiks.push('');
+  renderIpList('set-chr-list', settings.chromatiks, 'host:port');
+});
+
+document.getElementById('btn-save-settings').addEventListener('click', () => {
+  send({ op: 'save_settings', data: collectSettings() });
 });
 
 /* ---- Boot ---- */
