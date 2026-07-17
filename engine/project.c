@@ -48,21 +48,32 @@ static void parse_trick(const cJSON *j, Trick *t) {
     if ((v = cJSON_GetObjectItemCaseSensitive(j, "type")) && cJSON_IsString(v))
         type_str = v->valuestring;
 
+    /* Helper: accept field name with or without a prefix (e.g. "ip" or "osc_ip") */
+#define GET_STR(key, alt) ((v = cJSON_GetObjectItemCaseSensitive(j, key)) \
+    || (v = cJSON_GetObjectItemCaseSensitive(j, alt))) && cJSON_IsString(v)
+#define GET_NUM(key, alt) ((v = cJSON_GetObjectItemCaseSensitive(j, key)) \
+    || (v = cJSON_GetObjectItemCaseSensitive(j, alt))) && cJSON_IsNumber(v)
+
     if (strcmp(type_str, "play_audio") == 0) {
         t->type = TRICK_PLAY_AUDIO;
+        t->gain = 1.0f;
         if ((v = cJSON_GetObjectItemCaseSensitive(j, "file")) && cJSON_IsString(v))
             snprintf(t->audio_file, sizeof(t->audio_file), "%s", v->valuestring);
         if ((v = cJSON_GetObjectItemCaseSensitive(j, "start_ts")) && cJSON_IsNumber(v))
             t->audio_start_ts = (float)v->valuedouble;
+        if ((v = cJSON_GetObjectItemCaseSensitive(j, "gain")) && cJSON_IsNumber(v))
+            t->gain = (float)v->valuedouble;
+        if ((v = cJSON_GetObjectItemCaseSensitive(j, "loop")) && cJSON_IsBool(v))
+            t->loop = cJSON_IsTrue(v);
     } else if (strcmp(type_str, "send_osc") == 0) {
         t->type = TRICK_SEND_OSC;
-        if ((v = cJSON_GetObjectItemCaseSensitive(j, "ip")) && cJSON_IsString(v))
+        if (GET_STR("ip", "osc_ip"))
             snprintf(t->osc_ip, sizeof(t->osc_ip), "%s", v->valuestring);
-        if ((v = cJSON_GetObjectItemCaseSensitive(j, "port")) && cJSON_IsNumber(v))
+        if (GET_NUM("port", "osc_port"))
             t->osc_port = (uint16_t)v->valuedouble;
-        if ((v = cJSON_GetObjectItemCaseSensitive(j, "endpoint")) && cJSON_IsString(v))
+        if (GET_STR("endpoint", "osc_endpoint"))
             snprintf(t->osc_endpoint, sizeof(t->osc_endpoint), "%s", v->valuestring);
-        if ((v = cJSON_GetObjectItemCaseSensitive(j, "value_type")) && cJSON_IsString(v))
+        if (GET_STR("value_type", "osc_value_type"))
             t->osc_value_type = (strcmp(v->valuestring, "float32") == 0) ? OSC_FLOAT32 : OSC_INT32;
         if ((v = cJSON_GetObjectItemCaseSensitive(j, "value")) && cJSON_IsNumber(v)) {
             if (t->osc_value_type == OSC_FLOAT32)
@@ -72,11 +83,23 @@ static void parse_trick(const cJSON *j, Trick *t) {
         }
     } else if (strcmp(type_str, "send_pixelblaze") == 0) {
         t->type = TRICK_PIXELBLAZE;
-        if ((v = cJSON_GetObjectItemCaseSensitive(j, "ip")) && cJSON_IsString(v))
+        if (GET_STR("ip", "pb_ip"))
             snprintf(t->pb_ip, sizeof(t->pb_ip), "%s", v->valuestring);
-        if ((v = cJSON_GetObjectItemCaseSensitive(j, "command")) && cJSON_IsString(v))
+        if (GET_STR("command", "pb_command"))
             snprintf(t->pb_command, sizeof(t->pb_command), "%s", v->valuestring);
+    } else if (strcmp(type_str, "fade") == 0) {
+        t->type = TRICK_FADE;
+        if ((v = cJSON_GetObjectItemCaseSensitive(j, "fade_bag_id")) && cJSON_IsString(v))
+            snprintf(t->fade_bag_id, UUID_LEN, "%s", v->valuestring);
+        if ((v = cJSON_GetObjectItemCaseSensitive(j, "fade_target_gain")) && cJSON_IsNumber(v))
+            t->fade_target_gain = (float)v->valuedouble;
+        if ((v = cJSON_GetObjectItemCaseSensitive(j, "fade_duration")) && cJSON_IsNumber(v))
+            t->fade_duration = (float)v->valuedouble;
+        if ((v = cJSON_GetObjectItemCaseSensitive(j, "fade_stop_when_done")) && cJSON_IsBool(v))
+            t->fade_stop_when_done = cJSON_IsTrue(v);
     }
+#undef GET_STR
+#undef GET_NUM
 }
 
 static void parse_bag(const cJSON *j, Bag *b) {
@@ -88,25 +111,42 @@ static void parse_bag(const cJSON *j, Bag *b) {
 
     if ((v = cJSON_GetObjectItemCaseSensitive(j, "name")) && cJSON_IsString(v))
         snprintf(b->name, sizeof(b->name), "%s", v->valuestring);
+    if ((v = cJSON_GetObjectItemCaseSensitive(j, "number")) && cJSON_IsString(v))
+        snprintf(b->number, sizeof(b->number), "%s", v->valuestring);
+    if ((v = cJSON_GetObjectItemCaseSensitive(j, "notes")) && cJSON_IsString(v))
+        snprintf(b->notes, sizeof(b->notes), "%s", v->valuestring);
+    if ((v = cJSON_GetObjectItemCaseSensitive(j, "continue_mode")) && cJSON_IsString(v)) {
+        if      (strcmp(v->valuestring, "auto_continue") == 0) b->continue_mode = CONTINUE_AUTO_CONTINUE;
+        else if (strcmp(v->valuestring, "auto_follow")   == 0) b->continue_mode = CONTINUE_AUTO_FOLLOW;
+        else                                                     b->continue_mode = CONTINUE_NONE;
+    }
 
-    cJSON *trig = cJSON_GetObjectItemCaseSensitive(j, "trigger");
+    /* Accept both the on-disk nested format {trigger:{type,...}} and the flat
+       client format {trigger_type:..., gpio_pin:..., ...}. */
+    const cJSON *trig = cJSON_GetObjectItemCaseSensitive(j, "trigger");
+    const char *ttype = "";
     if (trig) {
-        const char *ttype = "";
+        /* On-disk format: trigger is a sub-object with a "type" key */
         if ((v = cJSON_GetObjectItemCaseSensitive(trig, "type")) && cJSON_IsString(v))
             ttype = v->valuestring;
-        if      (strcmp(ttype, "osc")   == 0) b->trigger_type = TRIGGER_OSC;
-        else if (strcmp(ttype, "gpio")  == 0) b->trigger_type = TRIGGER_GPIO;
-        else if (strcmp(ttype, "timer") == 0) b->trigger_type = TRIGGER_TIMER;
-        else if (strcmp(ttype, "none")  == 0) b->trigger_type = TRIGGER_NONE;
-        else                                  b->trigger_type = TRIGGER_UI;
-
-        if ((v = cJSON_GetObjectItemCaseSensitive(trig, "osc_endpoint")) && cJSON_IsString(v))
-            snprintf(b->osc_endpoint, sizeof(b->osc_endpoint), "%s", v->valuestring);
-        if ((v = cJSON_GetObjectItemCaseSensitive(trig, "gpio_pin")) && cJSON_IsNumber(v))
-            b->gpio_pin = (int)v->valuedouble;
-        if ((v = cJSON_GetObjectItemCaseSensitive(trig, "timer_seconds")) && cJSON_IsNumber(v))
-            b->timer_seconds = (float)v->valuedouble;
+    } else {
+        /* Flat client format: trigger_type is a top-level key on the bag */
+        if ((v = cJSON_GetObjectItemCaseSensitive(j, "trigger_type")) && cJSON_IsString(v))
+            ttype = v->valuestring;
+        trig = j; /* read gpio_pin, osc_endpoint, timer_seconds from the bag object */
     }
+    if      (strcmp(ttype, "osc")   == 0) b->trigger_type = TRIGGER_OSC;
+    else if (strcmp(ttype, "gpio")  == 0) b->trigger_type = TRIGGER_GPIO;
+    else if (strcmp(ttype, "timer") == 0) b->trigger_type = TRIGGER_TIMER;
+    else if (strcmp(ttype, "none")  == 0) b->trigger_type = TRIGGER_NONE;
+    else                                  b->trigger_type = TRIGGER_UI;
+
+    if ((v = cJSON_GetObjectItemCaseSensitive(trig, "osc_endpoint")) && cJSON_IsString(v))
+        snprintf(b->osc_endpoint, sizeof(b->osc_endpoint), "%s", v->valuestring);
+    if ((v = cJSON_GetObjectItemCaseSensitive(trig, "gpio_pin")) && cJSON_IsNumber(v))
+        b->gpio_pin = (int)v->valuedouble;
+    if ((v = cJSON_GetObjectItemCaseSensitive(trig, "timer_seconds")) && cJSON_IsNumber(v))
+        b->timer_seconds = (float)v->valuedouble;
 
     cJSON *tricks = cJSON_GetObjectItemCaseSensitive(j, "tricks");
     if (cJSON_IsArray(tricks)) {
@@ -169,6 +209,14 @@ static const char *trigger_type_str(TriggerType t) {
     }
 }
 
+static const char *continue_mode_str(ContinueMode m) {
+    switch (m) {
+        case CONTINUE_AUTO_CONTINUE: return "auto_continue";
+        case CONTINUE_AUTO_FOLLOW:   return "auto_follow";
+        default:                     return "none";
+    }
+}
+
 int project_save(const Project *p, const char *path) {
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "name", p->name);
@@ -180,6 +228,9 @@ int project_save(const Project *p, const char *path) {
         cJSON *bj = cJSON_CreateObject();
         cJSON_AddStringToObject(bj, "id", b->id);
         cJSON_AddStringToObject(bj, "name", b->name);
+        cJSON_AddStringToObject(bj, "number", b->number);
+        cJSON_AddStringToObject(bj, "notes", b->notes);
+        cJSON_AddStringToObject(bj, "continue_mode", continue_mode_str(b->continue_mode));
 
         cJSON *trig = cJSON_AddObjectToObject(bj, "trigger");
         cJSON_AddStringToObject(trig, "type", trigger_type_str(b->trigger_type));
@@ -198,6 +249,8 @@ int project_save(const Project *p, const char *path) {
                     cJSON_AddStringToObject(tj, "type", "play_audio");
                     cJSON_AddStringToObject(tj, "file", t->audio_file);
                     cJSON_AddNumberToObject(tj, "start_ts", t->audio_start_ts);
+                    cJSON_AddNumberToObject(tj, "gain", t->gain);
+                    cJSON_AddBoolToObject(tj,   "loop", t->loop);
                     break;
                 case TRICK_SEND_OSC:
                     cJSON_AddStringToObject(tj, "type", "send_osc");
@@ -215,6 +268,13 @@ int project_save(const Project *p, const char *path) {
                     cJSON_AddStringToObject(tj, "type", "send_pixelblaze");
                     cJSON_AddStringToObject(tj, "ip", t->pb_ip);
                     cJSON_AddStringToObject(tj, "command", t->pb_command);
+                    break;
+                case TRICK_FADE:
+                    cJSON_AddStringToObject(tj, "type", "fade");
+                    cJSON_AddStringToObject(tj, "fade_bag_id", t->fade_bag_id);
+                    cJSON_AddNumberToObject(tj, "fade_target_gain", t->fade_target_gain);
+                    cJSON_AddNumberToObject(tj, "fade_duration", t->fade_duration);
+                    cJSON_AddBoolToObject(tj,   "fade_stop_when_done", t->fade_stop_when_done);
                     break;
             }
             cJSON_AddItemToArray(tricks, tj);

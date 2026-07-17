@@ -19,7 +19,14 @@ typedef enum {
     TRICK_PLAY_AUDIO   = 0,
     TRICK_SEND_OSC     = 1,
     TRICK_PIXELBLAZE   = 2,
+    TRICK_FADE         = 3,
 } TrickType;
+
+typedef enum {
+    CONTINUE_NONE          = 0,
+    CONTINUE_AUTO_CONTINUE = 1,
+    CONTINUE_AUTO_FOLLOW   = 2,
+} ContinueMode;
 
 typedef enum {
     OSC_INT32   = 0,
@@ -34,6 +41,8 @@ typedef struct {
     /* TRICK_PLAY_AUDIO */
     char  audio_file[256];  /* filename relative to audio root */
     float audio_start_ts;   /* start offset in seconds */
+    float gain;             /* playback volume: 0.0–2.0, default 1.0 */
+    bool  loop;             /* loop when playhead reaches end */
 
     /* TRICK_SEND_OSC */
     char         osc_ip[64];
@@ -48,12 +57,21 @@ typedef struct {
     /* TRICK_PIXELBLAZE */
     char pb_ip[64];
     char pb_command[512];   /* raw JSON command string */
+
+    /* TRICK_FADE */
+    char  fade_bag_id[UUID_LEN]; /* target bag whose audio to fade */
+    float fade_target_gain;      /* gain to ramp to */
+    float fade_duration;         /* seconds */
+    bool  fade_stop_when_done;   /* mark target audio finished when fade completes */
 } Trick;
 
 typedef struct {
     char        id[UUID_LEN];
     char        name[128];
+    char        number[16];   /* cue number label, e.g. "1", "1.5" */
+    char        notes[256];   /* operator notes */
     TriggerType trigger_type;
+    ContinueMode continue_mode;
 
     /* TRIGGER_OSC */
     char     osc_endpoint[128];

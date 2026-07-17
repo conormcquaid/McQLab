@@ -4,10 +4,12 @@
 #include <signal.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 #include "engine.h"
 #include "audio.h"
 #include "lookahead.h"
+#include "network.h"
 #include "osc.h"
 #include "gpio.h"
 #include "timers.h"
@@ -26,6 +28,24 @@ static void ensure_dir(const char *path) {
     struct stat st;
     if (stat(path, &st) != 0)
         mkdir(path, 0755);
+}
+
+/* Draws the boot splash on the onboard LCD, once, before anything else runs.
+ * Not installed (dev/host builds) is a normal, silent no-op — the target
+ * screen only exists on the Pi. */
+static void run_splash(void) {
+    const char *splash_bin = "/opt/mcqlab/bin/splash";
+    if (access(splash_bin, X_OK) != 0)
+        return;
+
+    pid_t pid = fork();
+    if (pid < 0)
+        return;
+    if (pid == 0) {
+        execl(splash_bin, splash_bin, (char *)NULL);
+        _exit(127);
+    }
+    waitpid(pid, NULL, 0);
 }
 
 int main(int argc, char **argv) {
@@ -64,12 +84,9 @@ int main(int argc, char **argv) {
     signal(SIGINT,  on_signal);
     signal(SIGTERM, on_signal);
 
-    engine_init();
+    run_splash();
 
-    if (audio_init() != 0) {
-        fprintf(stderr, "[main] audio init failed\n");
-        return 1;
-    }
+    engine_init();
 
     if (lookahead_init(audio_root) != 0) {
         fprintf(stderr, "[main] lookahead init failed\n");
@@ -79,22 +96,34 @@ int main(int argc, char **argv) {
     if (osc_listen_start(osc_port) != 0)
         fprintf(stderr, "[main] OSC listen failed (port %u) — continuing\n", osc_port);
 
+    network_start();
     gpio_monitor_start();
     timers_start();
 
     if (webserver_start(bind_addr, projects_dir, audio_root, web_root) != 0)
         return 1;
 
+    /* Audio is non-fatal: web UI is already up. Retry in background until
+       PulseAudio is ready (e.g. BT speaker connects after boot). */
+    if (audio_init() != 0)
+        fprintf(stderr, "[audio] not ready at startup — will retry\n");
+    audio_retry_start();
+
     printf("[mcqlab] running. Press Ctrl+C to quit.\n");
 
     while (g_running) {
+        /* When audio is down the callback isn't running, so drain triggers here. */
+        if (!audio_is_running())
+            engine_process_triggers();
         webserver_poll();
     }
 
     printf("[mcqlab] shutting down\n");
+    audio_retry_stop();
     timers_stop();
     gpio_monitor_stop();
     osc_listen_stop();
+    network_stop();
     lookahead_shutdown();
     audio_shutdown();
     webserver_stop();

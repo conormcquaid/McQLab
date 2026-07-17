@@ -9,6 +9,8 @@ let activeProjectFile = null;
 let settings = { client_ssid: '', client_passphrase: '', pixelblazes: [], chromatiks: [] };
 let pbPatternCache = {}; /* ip → [{id,name}] */
 let openBagIds = new Set();
+let goCursor = 0;        /* index of next bag to fire */
+let pausedBagIds = new Set(); /* bags currently paused */
 
 /* ---- WebSocket ---- */
 function connect() {
@@ -52,10 +54,21 @@ function handleMsg(msg) {
       break;
     case 'project_loaded':
     case 'project_state':
-      if (msg.data && msg.data.project) {
-        project = msg.data.project;
-        syncUI();
+    case 'status':
+      if (msg.data) {
+        if (msg.data.project) {
+          project = msg.data.project;
+          syncUI();
+        }
+        if (typeof msg.data.go_cursor === 'number') {
+          goCursor = msg.data.go_cursor;
+          updateCursorHighlight();
+        }
       }
+      break;
+    case 'cursor':
+      goCursor = msg.pos;
+      updateCursorHighlight();
       break;
     case 'saved':
       toast('Saved', 'ok');
@@ -116,7 +129,15 @@ function syncUI() {
   document.getElementById('bt-latency').value = latency;
   document.getElementById('bt-latency-val').textContent = `${latency}ms`;
   openBagIds = new Set((project.bags || []).map(b => b.id));
+  pausedBagIds.clear();
   renderBags();
+}
+
+/* ---- Cursor highlight ---- */
+function updateCursorHighlight() {
+  document.querySelectorAll('.bag-card').forEach((card, idx) => {
+    card.classList.toggle('next-cue', idx === goCursor);
+  });
 }
 
 /* ---- Collect project state from UI ---- */
@@ -133,6 +154,7 @@ function renderBags() {
   (project.bags || []).forEach((bag, bi) => {
     container.appendChild(buildBagCard(bag, bi));
   });
+  updateCursorHighlight();
 }
 
 /* ---- Bag card ---- */
@@ -141,13 +163,14 @@ function buildBagCard(bag, bi) {
   card.className = 'bag-card' + (openBagIds.has(bag.id) ? ' open' : '');
   card.dataset.bagId = bag.id;
 
-  /* Header: chevron + icon + name + NOW + delete */
+  /* Header */
   const header = document.createElement('div');
   header.className = 'bag-header';
   header.innerHTML = `
     <span class="bag-chevron">&#9658;</span>
     <img src="assets/bag.svg" class="icon" alt="">
     <input class="bag-name-input" type="text" value="${escHtml(bag.name)}" placeholder="Bag name">
+    <button class="pause-btn" title="Pause/resume this bag">⏸</button>
     <button class="now-btn" title="Fire bag now">NOW</button>
     <button class="bag-del-btn" title="Delete bag">&#10005;</button>
   `;
@@ -155,6 +178,7 @@ function buildBagCard(bag, bi) {
     if (e.target.classList.contains('bag-name-input')) return;
     if (e.target.classList.contains('bag-del-btn')) return;
     if (e.target.classList.contains('now-btn')) return;
+    if (e.target.classList.contains('pause-btn')) return;
     card.classList.toggle('open');
     if (card.classList.contains('open')) openBagIds.add(bag.id);
     else openBagIds.delete(bag.id);
@@ -164,6 +188,20 @@ function buildBagCard(bag, bi) {
     e.stopPropagation();
     send({ op: 'fire_now', bag_id: bag.id });
   });
+  const pauseBtn = header.querySelector('.pause-btn');
+  if (pausedBagIds.has(bag.id)) pauseBtn.classList.add('paused');
+  pauseBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    if (pausedBagIds.has(bag.id)) {
+      pausedBagIds.delete(bag.id);
+      pauseBtn.classList.remove('paused');
+      send({ op: 'resume_bag', bag_id: bag.id });
+    } else {
+      pausedBagIds.add(bag.id);
+      pauseBtn.classList.add('paused');
+      send({ op: 'pause_bag', bag_id: bag.id });
+    }
+  });
   header.querySelector('.bag-del-btn').addEventListener('click', e => {
     e.stopPropagation();
     project.bags.splice(bi, 1);
@@ -171,15 +209,48 @@ function buildBagCard(bag, bi) {
     renderBags();
   });
 
-  /* Collapsible body (trigger + tricks) */
+  /* Body */
   const body = document.createElement('div');
   body.className = 'bag-body';
+  body.appendChild(buildBagMeta(bag));
   body.appendChild(buildTriggerRow(bag));
   body.appendChild(buildTricksSection(bag));
 
   card.appendChild(header);
   card.appendChild(body);
   return card;
+}
+
+/* ---- Bag meta row: number, notes, continue mode ---- */
+function buildBagMeta(bag) {
+  const row = document.createElement('div');
+  row.className = 'bag-meta';
+
+  const numIn = document.createElement('input');
+  numIn.type = 'text'; numIn.className = 'bag-number-input';
+  numIn.value = bag.number || ''; numIn.placeholder = '#';
+  numIn.title = 'Cue number';
+  numIn.addEventListener('input', e => { bag.number = e.target.value; });
+
+  const notesIn = document.createElement('input');
+  notesIn.type = 'text'; notesIn.className = 'bag-notes-input';
+  notesIn.value = bag.notes || ''; notesIn.placeholder = 'Notes…';
+  notesIn.addEventListener('input', e => { bag.notes = e.target.value; });
+
+  const contSel = document.createElement('select');
+  contSel.style.cssText = 'font-size:11px;background:var(--surface2);border:1px solid var(--border);border-radius:4px;color:var(--muted);padding:3px 6px;outline:none;';
+  [['none','No continue'],['auto_continue','Auto-continue'],['auto_follow','Auto-follow']].forEach(([v, l]) => {
+    const o = document.createElement('option');
+    o.value = v; o.textContent = l;
+    if ((bag.continue_mode || 'none') === v) o.selected = true;
+    contSel.appendChild(o);
+  });
+  contSel.addEventListener('change', e => { bag.continue_mode = e.target.value; });
+
+  row.appendChild(numIn);
+  row.appendChild(notesIn);
+  row.appendChild(contSel);
+  return row;
 }
 
 /* ---- Trigger row ---- */
@@ -249,7 +320,7 @@ function buildTricksSection(bag) {
   addBtn.textContent = '+ Add Trick';
   addBtn.style.marginTop = '4px';
   addBtn.addEventListener('click', () => {
-    const trick = { id: uuid(), type: 'play_audio', t: 0, file: '', start_ts: 0 };
+    const trick = { id: uuid(), type: 'play_audio', t: 0, file: '', start_ts: 0, gain: 1, loop: false };
     bag.tricks = bag.tricks || [];
     bag.tricks.push(trick);
     list.appendChild(buildTrickRow(trick, bag));
@@ -272,8 +343,8 @@ function buildTrickRow(trick, bag) {
   row.appendChild(iconImg);
 
   const typeDiv = document.createElement('div');
-  const types = ['play_audio', 'send_osc', 'send_pixelblaze'];
-  const typeLabels = ['Play Audio', 'Send OSC', 'Pixelblaze WS'];
+  const types = ['play_audio', 'send_osc', 'send_pixelblaze', 'fade'];
+  const typeLabels = ['Play Audio', 'Send OSC', 'Pixelblaze WS', 'Fade'];
   let tSel = '<select class="trick-type-sel">';
   types.forEach((t, i) => { tSel += `<option value="${t}"${trick.type === t ? ' selected' : ''}>${typeLabels[i]}</option>`; });
   tSel += '</select>';
@@ -307,17 +378,34 @@ function buildTrickRow(trick, bag) {
       refreshAudioSelect(sel);
       sel.value = trick.file || '';
       sel.addEventListener('change', e => { trick.file = e.target.value; });
-      const startIn = document.createElement('input');
-      startIn.type = 'number'; startIn.min = '0'; startIn.step = '0.1';
-      startIn.value = trick.audio_start_ts ?? 0;
-      startIn.title = 'Start timestamp (s)'; startIn.style.width = '80px';
-      startIn.addEventListener('input', e => { trick.audio_start_ts = parseFloat(e.target.value); });
+
       const startLbl = document.createElement('label');
       startLbl.textContent = 'Start at:';
       startLbl.style.cssText = 'font-size:11px;color:var(--muted);white-space:nowrap';
-      fields.appendChild(sel);
-      fields.appendChild(startLbl);
-      fields.appendChild(startIn);
+      const startIn = document.createElement('input');
+      startIn.type = 'number'; startIn.min = '0'; startIn.step = '0.1';
+      startIn.value = trick.audio_start_ts ?? 0;
+      startIn.title = 'Start timestamp (s)'; startIn.style.width = '72px';
+      startIn.addEventListener('input', e => { trick.audio_start_ts = parseFloat(e.target.value); });
+
+      const gainLbl = document.createElement('label');
+      gainLbl.textContent = 'Vol:';
+      gainLbl.style.cssText = 'font-size:11px;color:var(--muted);white-space:nowrap';
+      const gainIn = document.createElement('input');
+      gainIn.type = 'number'; gainIn.min = '0'; gainIn.max = '2'; gainIn.step = '0.05';
+      gainIn.value = trick.gain ?? 1;
+      gainIn.title = 'Volume (0–2, default 1)'; gainIn.style.width = '60px';
+      gainIn.addEventListener('input', e => { trick.gain = parseFloat(e.target.value); });
+
+      const loopLbl = document.createElement('label');
+      loopLbl.style.cssText = 'font-size:11px;color:var(--muted);white-space:nowrap;display:flex;align-items:center;gap:4px;cursor:pointer';
+      const loopChk = document.createElement('input');
+      loopChk.type = 'checkbox'; loopChk.checked = trick.loop || false;
+      loopChk.addEventListener('change', e => { trick.loop = e.target.checked; });
+      loopLbl.appendChild(loopChk);
+      loopLbl.appendChild(document.createTextNode('Loop'));
+
+      [sel, startLbl, startIn, gainLbl, gainIn, loopLbl].forEach(el => fields.appendChild(el));
 
     } else if (trick.type === 'send_osc') {
       const ipIn   = inp('text',   trick.osc_ip || '',      'IP',        '120px');
@@ -372,10 +460,52 @@ function buildTrickRow(trick, bag) {
         }
       });
       if (trick.pb_ip && pbPatternCache[trick.pb_ip]) populatePbPatterns(patSel, trick.pb_ip);
-
       ipIn.addEventListener('input', e => { patSel.dataset.ip = e.target.value; });
 
       [ipIn, browseBtn, patSel, cmdIn].forEach(el => fields.appendChild(el));
+
+    } else if (trick.type === 'fade') {
+      /* Bag selector for target */
+      const tgtSel = document.createElement('select');
+      tgtSel.style.cssText = 'background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--text);padding:4px 7px;font-size:12px;outline:none;max-width:180px;';
+      tgtSel.title = 'Target bag to fade';
+      tgtSel.innerHTML = '<option value="">— target bag —</option>';
+      (project.bags || []).forEach(b => {
+        if (b.id === bag.id) return; /* skip own bag */
+        const o = document.createElement('option');
+        o.value = b.id;
+        o.textContent = (b.number ? b.number + ' ' : '') + (b.name || b.id.slice(0,8));
+        if (b.id === trick.fade_bag_id) o.selected = true;
+        tgtSel.appendChild(o);
+      });
+      tgtSel.addEventListener('change', e => { trick.fade_bag_id = e.target.value; });
+
+      const gainLbl = document.createElement('label');
+      gainLbl.textContent = '→';
+      gainLbl.style.cssText = 'font-size:13px;color:var(--muted)';
+      const gainIn = inp('number', trick.fade_target_gain ?? 0, 'Target vol', '64px');
+      gainIn.min = '0'; gainIn.max = '2'; gainIn.step = '0.05';
+      gainIn.title = 'Target volume (0 = silence)';
+      gainIn.addEventListener('input', e => { trick.fade_target_gain = parseFloat(e.target.value); });
+
+      const durLbl = document.createElement('label');
+      durLbl.textContent = 'over';
+      durLbl.style.cssText = 'font-size:11px;color:var(--muted)';
+      const durIn = inp('number', trick.fade_duration ?? 2, 'Duration', '60px');
+      durIn.min = '0.1'; durIn.step = '0.1';
+      durIn.title = 'Fade duration (seconds)';
+      durIn.addEventListener('input', e => { trick.fade_duration = parseFloat(e.target.value); });
+      const durS = document.createTextNode('s');
+
+      const stopLbl = document.createElement('label');
+      stopLbl.style.cssText = 'font-size:11px;color:var(--muted);display:flex;align-items:center;gap:4px;cursor:pointer';
+      const stopChk = document.createElement('input');
+      stopChk.type = 'checkbox'; stopChk.checked = trick.fade_stop_when_done || false;
+      stopChk.addEventListener('change', e => { trick.fade_stop_when_done = e.target.checked; });
+      stopLbl.appendChild(stopChk);
+      stopLbl.appendChild(document.createTextNode('Stop when done'));
+
+      [tgtSel, gainLbl, gainIn, durLbl, durIn, durS, stopLbl].forEach(el => fields.appendChild(el));
     }
   }
 
@@ -428,7 +558,7 @@ document.getElementById('project-select').addEventListener('change', e => {
   if (!f) return;
   activeProjectFile = f;
   send({ op: 'load', name: f });
-  e.target.value = '';  /* reset so it can be re-selected */
+  e.target.value = '';
 });
 
 document.getElementById('project-name-input').addEventListener('input', e => {
@@ -440,21 +570,30 @@ document.getElementById('btn-save').addEventListener('click', () => {
   send({ op: 'save', project: p });
 });
 
+document.getElementById('btn-go').addEventListener('click', () => {
+  send({ op: 'go' });
+});
+
 document.getElementById('btn-stop-all').addEventListener('click', () => {
   send({ op: 'stop_all' });
+  pausedBagIds.clear();
+  document.querySelectorAll('.pause-btn.paused').forEach(b => b.classList.remove('paused'));
   toast('Stopped all cues');
 });
 
 document.getElementById('btn-new-project').addEventListener('click', () => {
   project = { name: 'Untitled', bt_latency_ms: 150, bags: [] };
   activeProjectFile = null;
+  goCursor = 0;
+  pausedBagIds.clear();
   syncUI();
   renderProjectSelect();
 });
 
 document.getElementById('btn-add-bag').addEventListener('click', () => {
   const bag = {
-    id: uuid(), name: 'New Bag', trigger_type: 'osc',
+    id: uuid(), name: 'New Bag', number: '', notes: '',
+    trigger_type: 'none', continue_mode: 'none',
     osc_endpoint: '', gpio_pin: 17, timer_seconds: 5, tricks: []
   };
   project.bags = project.bags || [];
@@ -462,6 +601,7 @@ document.getElementById('btn-add-bag').addEventListener('click', () => {
   openBagIds.add(bag.id);
   const card = buildBagCard(bag, project.bags.length - 1);
   document.getElementById('bags-container').appendChild(card);
+  updateCursorHighlight();
 });
 
 document.getElementById('bt-latency').addEventListener('input', e => {

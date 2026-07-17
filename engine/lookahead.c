@@ -6,13 +6,23 @@
 #include <string.h>
 #include <stdio.h>
 #include <pthread.h>
+#include <time.h>
 #include <unistd.h>
 
 #define LOOKAHEAD_SAMPLES (5 * SAMPLE_RATE)  /* 5-second window */
 
-static pthread_t  s_thread;
-static volatile int s_running = 0;
-static char s_audio_root[512];
+static pthread_t       s_thread;
+static volatile int    s_running = 0;
+static char            s_audio_root[512];
+
+static pthread_mutex_t s_cond_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  s_cond       = PTHREAD_COND_INITIALIZER;
+
+void lookahead_notify(void) {
+    pthread_mutex_lock(&s_cond_mutex);
+    pthread_cond_signal(&s_cond);
+    pthread_mutex_unlock(&s_cond_mutex);
+}
 
 static float *decode_audio(const char *filename, uint32_t *out_frames) {
     char path[768];
@@ -46,8 +56,8 @@ static float *decode_audio(const char *filename, uint32_t *out_frames) {
 static void *lookahead_loop(void *arg) {
     (void)arg;
     while (s_running) {
-        uint64_t now = atomic_load(&g_engine.master_sample_counter);
-        uint64_t boundary = now + LOOKAHEAD_SAMPLES;
+        uint32_t now      = atomic_load(&g_engine.master_sample_counter);
+        uint32_t boundary = now + LOOKAHEAD_SAMPLES;
 
         for (int i = 0; i < MAX_ACTIVE_CUES; i++) {
             ActiveCue *c = &g_engine.cues[i];
@@ -73,13 +83,19 @@ static void *lookahead_loop(void *arg) {
                     atomic_store_explicit(&c->is_ready, true, memory_order_release);
                     printf("[lookahead] loaded %s (%u frames)\n", c->audio_filename, frames);
                 } else {
-                    /* Failed to load — mark finished to avoid hanging */
                     atomic_store(&c->is_finished, true);
                 }
             }
         }
 
-        usleep(100000); /* 100ms */
+        /* Wait up to 100ms, but wake immediately if lookahead_notify() is called */
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += 100000000L;
+        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+        pthread_mutex_lock(&s_cond_mutex);
+        pthread_cond_timedwait(&s_cond, &s_cond_mutex, &ts);
+        pthread_mutex_unlock(&s_cond_mutex);
     }
     return NULL;
 }
@@ -92,5 +108,6 @@ int lookahead_init(const char *audio_root) {
 
 void lookahead_shutdown(void) {
     s_running = 0;
+    lookahead_notify(); /* unblock the condvar wait so the thread exits promptly */
     pthread_join(s_thread, NULL);
 }

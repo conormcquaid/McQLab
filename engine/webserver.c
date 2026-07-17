@@ -9,6 +9,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <pthread.h>
 
 static struct mg_mgr s_mgr;
@@ -20,8 +21,9 @@ static pthread_mutex_t s_mg_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 /* Build a JSON representation of the armed project (for status broadcast) */
 static char *project_to_json(const Project *p) {
-    if (!p) return strdup("{\"project\":null}");
+    if (!p) return strdup("{\"project\":null,\"go_cursor\":0}");
     cJSON *root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "go_cursor", atomic_load(&g_engine.go_cursor));
     cJSON *proj = cJSON_AddObjectToObject(root, "project");
     cJSON_AddStringToObject(proj, "name", p->name);
     cJSON_AddNumberToObject(proj, "bt_latency_ms", p->bt_latency_ms);
@@ -31,8 +33,12 @@ static char *project_to_json(const Project *p) {
         cJSON *bj = cJSON_CreateObject();
         cJSON_AddStringToObject(bj, "id", b->id);
         cJSON_AddStringToObject(bj, "name", b->name);
+        cJSON_AddStringToObject(bj, "number", b->number);
+        cJSON_AddStringToObject(bj, "notes", b->notes);
         const char *ttypes[] = {"osc","gpio","timer","ui_now","none"};
         cJSON_AddStringToObject(bj, "trigger_type", ttypes[b->trigger_type]);
+        const char *cmodes[] = {"none","auto_continue","auto_follow"};
+        cJSON_AddStringToObject(bj, "continue_mode", cmodes[b->continue_mode]);
         cJSON_AddStringToObject(bj, "osc_endpoint", b->osc_endpoint);
         cJSON_AddNumberToObject(bj, "gpio_pin", b->gpio_pin);
         cJSON_AddNumberToObject(bj, "timer_seconds", b->timer_seconds);
@@ -47,13 +53,15 @@ static char *project_to_json(const Project *p) {
                     cJSON_AddStringToObject(tj, "type", "play_audio");
                     cJSON_AddStringToObject(tj, "file", t->audio_file);
                     cJSON_AddNumberToObject(tj, "start_ts", t->audio_start_ts);
+                    cJSON_AddNumberToObject(tj, "gain", t->gain);
+                    cJSON_AddBoolToObject(tj,   "loop", t->loop);
                     break;
                 case TRICK_SEND_OSC:
                     cJSON_AddStringToObject(tj, "type", "send_osc");
-                    cJSON_AddStringToObject(tj, "ip", t->osc_ip);
-                    cJSON_AddNumberToObject(tj, "port", t->osc_port);
-                    cJSON_AddStringToObject(tj, "endpoint", t->osc_endpoint);
-                    cJSON_AddStringToObject(tj, "value_type",
+                    cJSON_AddStringToObject(tj, "osc_ip", t->osc_ip);
+                    cJSON_AddNumberToObject(tj, "osc_port", t->osc_port);
+                    cJSON_AddStringToObject(tj, "osc_endpoint", t->osc_endpoint);
+                    cJSON_AddStringToObject(tj, "osc_value_type",
                         t->osc_value_type == OSC_FLOAT32 ? "float32" : "int32");
                     if (t->osc_value_type == OSC_FLOAT32)
                         cJSON_AddNumberToObject(tj, "value", t->osc_float32);
@@ -62,8 +70,15 @@ static char *project_to_json(const Project *p) {
                     break;
                 case TRICK_PIXELBLAZE:
                     cJSON_AddStringToObject(tj, "type", "send_pixelblaze");
-                    cJSON_AddStringToObject(tj, "ip", t->pb_ip);
-                    cJSON_AddStringToObject(tj, "command", t->pb_command);
+                    cJSON_AddStringToObject(tj, "pb_ip", t->pb_ip);
+                    cJSON_AddStringToObject(tj, "pb_command", t->pb_command);
+                    break;
+                case TRICK_FADE:
+                    cJSON_AddStringToObject(tj, "type", "fade");
+                    cJSON_AddStringToObject(tj, "fade_bag_id", t->fade_bag_id);
+                    cJSON_AddNumberToObject(tj, "fade_target_gain", t->fade_target_gain);
+                    cJSON_AddNumberToObject(tj, "fade_duration", t->fade_duration);
+                    cJSON_AddBoolToObject(tj,   "fade_stop_when_done", t->fade_stop_when_done);
                     break;
             }
             cJSON_AddItemToArray(tricks, tj);
@@ -192,6 +207,38 @@ static void handle_ws_message(struct mg_connection *c, struct mg_ws_message *wm)
         mg_ws_send(c, rs, strlen(rs), WEBSOCKET_OP_TEXT);
         free(rs);
 
+    } else if (strcmp(op, "go") == 0) {
+        if (!g_engine.project)
+            mg_ws_send(c, "{\"ev\":\"error\",\"msg\":\"Save the project first to arm it\"}", 54, WEBSOCKET_OP_TEXT);
+        else {
+            RingCmd cmd = { .type = CMD_GO };
+            ring_push(&g_engine.trigger_ring, &cmd);
+        }
+
+    } else if (strcmp(op, "go_to") == 0) {
+        cJSON *pos_j = cJSON_GetObjectItemCaseSensitive(root, "pos");
+        if (cJSON_IsNumber(pos_j) && g_engine.project) {
+            RingCmd cmd = { .type = CMD_GO_TO };
+            cmd.cursor_pos = (int)pos_j->valuedouble;
+            ring_push(&g_engine.trigger_ring, &cmd);
+        }
+
+    } else if (strcmp(op, "pause_bag") == 0) {
+        cJSON *bid = cJSON_GetObjectItemCaseSensitive(root, "bag_id");
+        if (cJSON_IsString(bid)) {
+            RingCmd cmd = { .type = CMD_PAUSE_BAG };
+            snprintf(cmd.bag_id, sizeof(cmd.bag_id), "%s", bid->valuestring);
+            ring_push(&g_engine.trigger_ring, &cmd);
+        }
+
+    } else if (strcmp(op, "resume_bag") == 0) {
+        cJSON *bid = cJSON_GetObjectItemCaseSensitive(root, "bag_id");
+        if (cJSON_IsString(bid)) {
+            RingCmd cmd = { .type = CMD_RESUME_BAG };
+            snprintf(cmd.bag_id, sizeof(cmd.bag_id), "%s", bid->valuestring);
+            ring_push(&g_engine.trigger_ring, &cmd);
+        }
+
     } else if (strcmp(op, "stop_all") == 0) {
         RingCmd cmd = { .type = CMD_STOP_ALL };
         ring_push(&g_engine.trigger_ring, &cmd);
@@ -285,10 +332,11 @@ static void handle_ws_message(struct mg_connection *c, struct mg_ws_message *wm)
 
 static bool host_is_known(struct mg_str *h) {
     if (!h || h->len == 0) return true;
-    return (h->len >= 11 && memcmp(h->buf, "192.168.4.1",  11) == 0) ||
-           (h->len >= 11 && memcmp(h->buf, "192.168.7.2",  11) == 0) ||
-           (h->len >=  9 && memcmp(h->buf, "localhost",     9) == 0) ||
-           (h->len >= 12 && memcmp(h->buf, "mcqlab.local", 12) == 0);
+    /* Any IP address (host starts with a digit) is always served directly */
+    if (h->len > 0 && h->buf[0] >= '0' && h->buf[0] <= '9') return true;
+    return (h->len >=  9 && memcmp(h->buf, "localhost",     9) == 0) ||
+           (h->len >= 12 && memcmp(h->buf, "mcqlab.local", 12) == 0) ||
+           (h->len >=  6 && memcmp(h->buf, "mcqlab",        6) == 0);
 }
 
 static void event_handler(struct mg_connection *c, int ev, void *ev_data) {
@@ -341,6 +389,10 @@ void webserver_poll(void) {
             char msg[128];
             snprintf(msg, sizeof(msg), "{\"ev\":\"trick_fired\",\"id\":\"%s\"}", cmd.trick_id);
             ws_broadcast(msg);
+        } else if (cmd.type == CMD_CURSOR_CHANGED) {
+            char msg[64];
+            snprintf(msg, sizeof(msg), "{\"ev\":\"cursor\",\"pos\":%d}", cmd.cursor_pos);
+            ws_broadcast(msg);
         }
     }
 
@@ -352,7 +404,7 @@ void webserver_poll(void) {
         if (ps) {
             cJSON *resp = cJSON_CreateObject();
             cJSON_AddStringToObject(resp, "ev", "status");
-            cJSON_AddRawToObject(resp, "data", ps);
+            cJSON_AddRawToObject(resp, "data", ps); /* includes go_cursor */
             char *s = cJSON_PrintUnformatted(resp);
             cJSON_Delete(resp);
             free(ps);
