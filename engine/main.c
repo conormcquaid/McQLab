@@ -12,6 +12,7 @@
 #include "network.h"
 #include "osc.h"
 #include "gpio.h"
+#include "hid.h"
 #include "timers.h"
 #include "webserver.h"
 #include "project.h"
@@ -24,10 +25,18 @@ static void on_signal(int sig) {
     g_running = 0;
 }
 
+/* mkdir -p: needed now that desktop defaults nest under ~/.local/share/mcqlab
+ * (the Pi's flat /sdcard/... paths never needed more than one level). */
 static void ensure_dir(const char *path) {
-    struct stat st;
-    if (stat(path, &st) != 0)
-        mkdir(path, 0755);
+    char buf[512];
+    snprintf(buf, sizeof(buf), "%s", path);
+    for (char *p = buf + 1; *p; p++) {
+        if (*p != '/') continue;
+        *p = '\0';
+        mkdir(buf, 0755);
+        *p = '/';
+    }
+    mkdir(buf, 0755);
 }
 
 /* Draws the boot splash on the onboard LCD, once, before anything else runs.
@@ -48,13 +57,55 @@ static void run_splash(void) {
     waitpid(pid, NULL, 0);
 }
 
+/* Launches the user's browser in app/kiosk mode pointed at mcqlab's own
+ * local server, for the --kiosk (standalone desktop) entry point. Forked
+ * and left detached — deliberately not waited on, so closing/crashing the
+ * browser window never touches the engine or interrupts playback (see
+ * CLAUDE.md: this decoupling is why kiosk mode was chosen over an embedded
+ * webview). Tries Chromium-family browsers first (clean --app window, no
+ * tabs/address bar); firefox --kiosk is avoided as it strips all window
+ * chrome including any close affordance. Falls back to xdg-open (a normal
+ * browser tab) if none of those are installed. */
+static void run_kiosk(const char *bind_addr) {
+    const char *colon = strrchr(bind_addr, ':');
+    const char *port = (colon && colon[1]) ? colon + 1 : "80";
+    char url[128];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%s/", port);
+
+    const char *home = getenv("HOME");
+    char profile_dir[512];
+    snprintf(profile_dir, sizeof(profile_dir), "%s/.cache/mcqlab-kiosk", home ? home : "/tmp");
+
+    char app_arg[192];
+    snprintf(app_arg, sizeof(app_arg), "--app=%s", url);
+    char profile_arg[560];
+    snprintf(profile_arg, sizeof(profile_arg), "--user-data-dir=%s", profile_dir);
+
+    pid_t pid = fork();
+    if (pid < 0) return;
+    if (pid == 0) {
+        const char *browsers[] = { "chromium", "chromium-browser", "google-chrome", NULL };
+        for (int i = 0; browsers[i]; i++)
+            execlp(browsers[i], browsers[i], app_arg, profile_arg, "--no-first-run", (char *)NULL);
+        execlp("xdg-open", "xdg-open", url, (char *)NULL);
+        _exit(127);
+    }
+}
+
 int main(int argc, char **argv) {
     /* Defaults */
-    const char *projects_dir = "/sdcard/projects";
-    const char *audio_root   = "/sdcard/audio";
+    const char *home = getenv("HOME");
+    if (!home || !*home) home = "/tmp";
+    char default_projects[512], default_audio[512];
+    snprintf(default_projects, sizeof(default_projects), "%s/.local/share/mcqlab/projects", home);
+    snprintf(default_audio,    sizeof(default_audio),    "%s/.local/share/mcqlab/audio",    home);
+
+    const char *projects_dir = default_projects;
+    const char *audio_root   = default_audio;
     const char *web_root     = "/opt/mcqlab/web";
     const char *bind_addr    = "http://0.0.0.0:80";
     uint16_t    osc_port     = 8000;
+    bool        kiosk        = false;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--projects") == 0 && i+1 < argc)
@@ -67,9 +118,11 @@ int main(int argc, char **argv) {
             bind_addr = argv[++i];
         else if (strcmp(argv[i], "--osc-port") == 0 && i+1 < argc)
             osc_port = (uint16_t)atoi(argv[++i]);
+        else if (strcmp(argv[i], "--kiosk") == 0)
+            kiosk = true;
         else {
             fprintf(stderr, "usage: mcqlab [--projects DIR] [--audio DIR] "
-                            "[--web DIR] [--bind ADDR] [--osc-port PORT]\n");
+                            "[--web DIR] [--bind ADDR] [--osc-port PORT] [--kiosk]\n");
             return 1;
         }
     }
@@ -98,10 +151,13 @@ int main(int argc, char **argv) {
 
     network_start();
     gpio_monitor_start();
+    hid_monitor_start();
     timers_start();
 
     if (webserver_start(bind_addr, projects_dir, audio_root, web_root) != 0)
         return 1;
+
+    if (kiosk) run_kiosk(bind_addr);
 
     /* Audio is non-fatal: web UI is already up. Retry in background until
        PulseAudio is ready (e.g. BT speaker connects after boot). */
@@ -121,6 +177,7 @@ int main(int argc, char **argv) {
     printf("[mcqlab] shutting down\n");
     audio_retry_stop();
     timers_stop();
+    hid_monitor_stop();
     gpio_monitor_stop();
     osc_listen_stop();
     network_stop();

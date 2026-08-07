@@ -85,6 +85,14 @@ function handleMsg(msg) {
     case 'settings_saved':
       toast('Settings saved', 'ok');
       break;
+    case 'hid_learned': {
+      const bag = (project.bags || []).find(b => b.id === msg.bag_id);
+      if (bag) bag.hid_code = msg.code;
+      const input = document.querySelector(`.trig-hid-code[data-bag-id="${msg.bag_id}"]`);
+      if (input) input.value = msg.code;
+      toast(`Learned code ${msg.code}`, 'ok');
+      break;
+    }
     case 'pb_patterns':
       if (msg.ip && msg.patterns) {
         pbPatternCache[msg.ip] = msg.patterns;
@@ -258,8 +266,8 @@ function buildTriggerRow(bag) {
   const row = document.createElement('div');
   row.className = 'trigger-row';
 
-  const types  = ['osc', 'gpio', 'timer', 'none'];
-  const labels = ['Incoming OSC', 'GPIO pin (switch)', 'Elapsed timer', 'Manual only'];
+  const types  = ['osc', 'gpio', 'hid', 'timer', 'none'];
+  const labels = ['Incoming OSC', 'GPIO pin (switch)', 'USB HID button', 'Elapsed timer', 'Manual only'];
 
   let sel = `<label>Auto-trigger</label><select class="trigger-type-sel">`;
   types.forEach((t, i) => {
@@ -279,6 +287,12 @@ function buildTriggerRow(bag) {
   extraGpio.innerHTML = `<label>GPIO pin</label>
     <input type="number" class="trig-gpio-pin" value="${bag.gpio_pin || 17}" min="1" max="40" style="width:64px">`;
 
+  const extraHid = document.createElement('div');
+  extraHid.className = 'trigger-extra' + (bag.trigger_type === 'hid' ? ' visible' : '');
+  extraHid.innerHTML = `<label>HID button</label>
+    <input type="number" class="trig-hid-code" data-bag-id="${bag.id}" value="${bag.hid_code || 0}" min="0" style="width:64px">
+    <button type="button" class="btn-hid-learn">Learn…</button>`;
+
   const extraTimer = document.createElement('div');
   extraTimer.className = 'trigger-extra' + (bag.trigger_type === 'timer' ? ' visible' : '');
   extraTimer.innerHTML = `<label>Delay (s)</label>
@@ -286,16 +300,23 @@ function buildTriggerRow(bag) {
 
   row.appendChild(extraOsc);
   row.appendChild(extraGpio);
+  row.appendChild(extraHid);
   row.appendChild(extraTimer);
 
   row.querySelector('.trigger-type-sel').addEventListener('change', e => {
     bag.trigger_type = e.target.value;
     extraOsc.classList.toggle('visible',   bag.trigger_type === 'osc');
     extraGpio.classList.toggle('visible',  bag.trigger_type === 'gpio');
+    extraHid.classList.toggle('visible',   bag.trigger_type === 'hid');
     extraTimer.classList.toggle('visible', bag.trigger_type === 'timer');
   });
   extraOsc.querySelector('.trig-osc-ep').addEventListener('input', e => { bag.osc_endpoint = e.target.value; });
   extraGpio.querySelector('.trig-gpio-pin').addEventListener('input', e => { bag.gpio_pin = parseInt(e.target.value, 10); });
+  extraHid.querySelector('.trig-hid-code').addEventListener('input', e => { bag.hid_code = parseInt(e.target.value, 10) || 0; });
+  extraHid.querySelector('.btn-hid-learn').addEventListener('click', () => {
+    toast('Press the HID button now…', 'ok');
+    send({ op: 'hid_learn_start', bag_id: bag.id });
+  });
   extraTimer.querySelector('.trig-timer-s').addEventListener('input', e => { bag.timer_seconds = parseFloat(e.target.value); });
 
   return row;
@@ -594,7 +615,7 @@ document.getElementById('btn-add-bag').addEventListener('click', () => {
   const bag = {
     id: uuid(), name: 'New Bag', number: '', notes: '',
     trigger_type: 'none', continue_mode: 'none',
-    osc_endpoint: '', gpio_pin: 17, timer_seconds: 5, tricks: []
+    osc_endpoint: '', gpio_pin: 17, hid_code: 0, timer_seconds: 5, tricks: []
   };
   project.bags = project.bags || [];
   project.bags.push(bag);

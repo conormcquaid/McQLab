@@ -4,6 +4,7 @@
 #include "settings.h"
 #include "http_client.h"
 #include "timers.h"
+#include "hid.h"
 #include "../deps/mongoose.h"
 #include "../deps/cJSON.h"
 #include <string.h>
@@ -11,6 +12,7 @@
 #include <stdlib.h>
 #include <stdatomic.h>
 #include <pthread.h>
+#include <unistd.h>
 
 static struct mg_mgr s_mgr;
 static char s_projects_dir[512];
@@ -35,12 +37,13 @@ static char *project_to_json(const Project *p) {
         cJSON_AddStringToObject(bj, "name", b->name);
         cJSON_AddStringToObject(bj, "number", b->number);
         cJSON_AddStringToObject(bj, "notes", b->notes);
-        const char *ttypes[] = {"osc","gpio","timer","ui_now","none"};
+        const char *ttypes[] = {"osc","gpio","timer","ui_now","none","hid"};
         cJSON_AddStringToObject(bj, "trigger_type", ttypes[b->trigger_type]);
         const char *cmodes[] = {"none","auto_continue","auto_follow"};
         cJSON_AddStringToObject(bj, "continue_mode", cmodes[b->continue_mode]);
         cJSON_AddStringToObject(bj, "osc_endpoint", b->osc_endpoint);
         cJSON_AddNumberToObject(bj, "gpio_pin", b->gpio_pin);
+        cJSON_AddNumberToObject(bj, "hid_code", b->hid_code);
         cJSON_AddNumberToObject(bj, "timer_seconds", b->timer_seconds);
         cJSON *tricks = cJSON_AddArrayToObject(bj, "tricks");
         for (int ti = 0; ti < b->trick_count; ti++) {
@@ -302,9 +305,18 @@ static void handle_ws_message(struct mg_connection *c, struct mg_ws_message *wm)
                 }
             }
             settings_save(s_settings_path);
-            system("sudo /opt/mcqlab/apply-ap.sh 2>/dev/null &");
+            /* Pi-only WiFi AP management — absent on desktop builds, so this
+               is a clean no-op there instead of a silently-swallowed sudo
+               failure on every settings save. */
+            if (access("/opt/mcqlab/apply-ap.sh", X_OK) == 0)
+                system("sudo /opt/mcqlab/apply-ap.sh 2>/dev/null &");
         }
         mg_ws_send(c, "{\"ev\":\"settings_saved\"}", 23, WEBSOCKET_OP_TEXT);
+
+    } else if (strcmp(op, "hid_learn_start") == 0) {
+        cJSON *bid = cJSON_GetObjectItemCaseSensitive(root, "bag_id");
+        if (cJSON_IsString(bid))
+            hid_start_learn(bid->valuestring);
 
     } else if (strcmp(op, "pb_list_patterns") == 0) {
         cJSON *ip_j = cJSON_GetObjectItemCaseSensitive(root, "ip");
@@ -392,6 +404,11 @@ void webserver_poll(void) {
         } else if (cmd.type == CMD_CURSOR_CHANGED) {
             char msg[64];
             snprintf(msg, sizeof(msg), "{\"ev\":\"cursor\",\"pos\":%d}", cmd.cursor_pos);
+            ws_broadcast(msg);
+        } else if (cmd.type == CMD_HID_LEARNED) {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "{\"ev\":\"hid_learned\",\"bag_id\":\"%s\",\"code\":%d}",
+                     cmd.hid_learned.bag_id, cmd.hid_learned.code);
             ws_broadcast(msg);
         }
     }

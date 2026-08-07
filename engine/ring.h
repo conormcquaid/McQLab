@@ -22,6 +22,7 @@ typedef enum {
     CMD_RESUME_BAG,         /* resume paused cues for bag_id */
     CMD_AUTO_FOLLOW,        /* bag finished — fire next bag if auto_follow */
     CMD_CURSOR_CHANGED,     /* notify_ring: broadcast new cursor position */
+    CMD_HID_LEARNED,        /* notify_ring: HID "learn" capture completed */
 } CmdType;
 
 typedef struct {
@@ -46,6 +47,10 @@ typedef struct {
             char command[512];
             char trick_id[37];
         } net_pb;
+        struct {                  /* CMD_HID_LEARNED */
+            char bag_id[37];
+            int  code;
+        } hid_learned;
     };
 } RingCmd;
 

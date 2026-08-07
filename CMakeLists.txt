@@ -31,6 +31,13 @@ else()
     endif()
 endif()
 
+# Detect libevdev — used for USB HID trigger input (desktop replacement for
+# GPIO). Compiled unconditionally: mirrors gpio.c's philosophy of gracefully
+# no-opping at runtime when no matching device is present (e.g. a Pi build
+# with no HID box plugged in just idles its poll loop).
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(EVDEV REQUIRED libevdev)
+
 add_compile_definitions(
     _POSIX_C_SOURCE=200809L
     _GNU_SOURCE
@@ -53,6 +60,7 @@ set(SRCS
     engine/osc.c
     engine/pixelblaze.c
     engine/gpio.c
+    engine/hid.c
     engine/timers.c
     engine/webserver.c
     engine/project.c
@@ -63,8 +71,8 @@ set(SRCS
 )
 
 add_executable(mcqlab ${SRCS})
-target_include_directories(mcqlab PRIVATE deps engine ${GPIOD_INCLUDE_DIRS})
-target_link_libraries(mcqlab pthread m dl asound ${GPIOD_LIBRARIES})
+target_include_directories(mcqlab PRIVATE deps engine ${GPIOD_INCLUDE_DIRS} ${EVDEV_INCLUDE_DIRS})
+target_link_libraries(mcqlab pthread m dl asound ${GPIOD_LIBRARIES} ${EVDEV_LIBRARIES})
 
 # Boot splash — standalone helper, exec'd once by mcqlab at startup (see
 # engine/main.c run_splash()), not a systemd unit of its own.

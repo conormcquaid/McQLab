@@ -137,6 +137,7 @@ static void parse_bag(const cJSON *j, Bag *b) {
     }
     if      (strcmp(ttype, "osc")   == 0) b->trigger_type = TRIGGER_OSC;
     else if (strcmp(ttype, "gpio")  == 0) b->trigger_type = TRIGGER_GPIO;
+    else if (strcmp(ttype, "hid")   == 0) b->trigger_type = TRIGGER_HID;
     else if (strcmp(ttype, "timer") == 0) b->trigger_type = TRIGGER_TIMER;
     else if (strcmp(ttype, "none")  == 0) b->trigger_type = TRIGGER_NONE;
     else                                  b->trigger_type = TRIGGER_UI;
@@ -145,6 +146,8 @@ static void parse_bag(const cJSON *j, Bag *b) {
         snprintf(b->osc_endpoint, sizeof(b->osc_endpoint), "%s", v->valuestring);
     if ((v = cJSON_GetObjectItemCaseSensitive(trig, "gpio_pin")) && cJSON_IsNumber(v))
         b->gpio_pin = (int)v->valuedouble;
+    if ((v = cJSON_GetObjectItemCaseSensitive(trig, "hid_code")) && cJSON_IsNumber(v))
+        b->hid_code = (int)v->valuedouble;
     if ((v = cJSON_GetObjectItemCaseSensitive(trig, "timer_seconds")) && cJSON_IsNumber(v))
         b->timer_seconds = (float)v->valuedouble;
 
@@ -203,6 +206,7 @@ static const char *trigger_type_str(TriggerType t) {
     switch (t) {
         case TRIGGER_OSC:   return "osc";
         case TRIGGER_GPIO:  return "gpio";
+        case TRIGGER_HID:   return "hid";
         case TRIGGER_TIMER: return "timer";
         case TRIGGER_NONE:  return "none";
         default:            return "ui_now";
@@ -236,6 +240,7 @@ int project_save(const Project *p, const char *path) {
         cJSON_AddStringToObject(trig, "type", trigger_type_str(b->trigger_type));
         cJSON_AddStringToObject(trig, "osc_endpoint", b->osc_endpoint);
         cJSON_AddNumberToObject(trig, "gpio_pin", b->gpio_pin);
+        cJSON_AddNumberToObject(trig, "hid_code", b->hid_code);
         cJSON_AddNumberToObject(trig, "timer_seconds", b->timer_seconds);
 
         cJSON *tricks = cJSON_AddArrayToObject(bj, "tricks");

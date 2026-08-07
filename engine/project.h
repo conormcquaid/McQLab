@@ -13,6 +13,7 @@ typedef enum {
     TRIGGER_TIMER = 2,
     TRIGGER_UI    = 3,
     TRIGGER_NONE  = 4,
+    TRIGGER_HID   = 5,
 } TriggerType;
 
 typedef enum {
@@ -78,6 +79,10 @@ typedef struct {
 
     /* TRIGGER_GPIO */
     int      gpio_pin;
+
+    /* TRIGGER_HID — Linux evdev keycode (e.g. KEY_A, BTN_TRIGGER) from a
+     * USB HID button/switch device; see engine/hid.c */
+    int      hid_code;
 
     /* TRIGGER_TIMER */
     float    timer_seconds;
