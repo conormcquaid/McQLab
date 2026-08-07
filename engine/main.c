@@ -103,7 +103,12 @@ int main(int argc, char **argv) {
     const char *projects_dir = default_projects;
     const char *audio_root   = default_audio;
     const char *web_root     = "/opt/mcqlab/web";
-    const char *bind_addr    = "http://0.0.0.0:80";
+    /* Port 80 needs root/cap_net_bind_service, which only the Pi's installed
+     * binary has (via setcap) — the Pi's systemd unit always overrides this
+     * with an explicit --bind 0.0.0.0:80 anyway, so this default only ever
+     * takes effect for a bare desktop run, where an unprivileged loopback
+     * port is what you want. */
+    const char *bind_addr    = "http://127.0.0.1:8080";
     uint16_t    osc_port     = 8000;
     bool        kiosk        = false;
 
